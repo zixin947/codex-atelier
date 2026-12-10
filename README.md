@@ -70,7 +70,7 @@
 
 ### 终末地 · 野外终端
 
-新增纸灰、墨黑与信号黄的工业风皮肤，直接移植原版动态等高线背景、鼠标扰动与 ENDFIELD 背景字标，保留原有页面和账号卡片排版。右上角 **皮肤** 按钮可直接切换“终末地 / 千禧机壳”；未保存偏好时默认野外终端。
+新增纸灰、墨黑与信号黄的工业风皮肤，使用本项目绘制的测绘网格与等高线背景，支持鼠标扰动，保留原有页面和账号卡片排版。右上角 **皮肤** 按钮可直接切换“终末地 / 千禧机壳”；未保存偏好时默认野外终端。
 
 终末地启动开屏默认开启：参考横版开屏构图，采用圆环仪表、横排 CODEX ATELIER 大标题、双侧状态编号与底部横向进度线，使用独立绘制的 Atelier 标识。在 **应用设置 → 启动加载动画** 可关闭或预览，支持 Esc 跳过和系统减少动效。百分比仅表示本地界面启动动画，不代表真实环境或账号检测。实现及许可见 [皮肤说明](docs/endfield-theme.md#启动开屏)。
 
@@ -253,11 +253,30 @@ Rust 端提供受限的插件、账号与网关命令，通过固定官方接口
 
 <img src="docs/readme/section-thanks.svg" width="100%" alt="07 · 灵感与致谢 / ACKNOWLEDGEMENTS" />
 
-感谢 [MaiBot](https://github.com/Mai-with-u/MaiBot) 的 millennium「千禧主题」带来的视觉灵感，以及其 README 的展示组织方式。Atelier 借鉴米色机壳、下沉屏幕与键帽的视觉语言，独立实现界面、封面、图标和 README 素材；没有复制上游 Dashboard 代码、角色、品牌或整套素材。
+Atelier 建立在许多开源项目之上。下面按用途列出；每项的许可、固定版本与改动范围详见 [第三方说明](THIRD_PARTY_NOTICES.md)。
 
-新增终末地风格皮肤参考 [ymh0000123/dsh-theme-endfield](https://github.com/ymh0000123/dsh-theme-endfield) 的公开主题令牌与样式方向，适配 Atelier，并直接移植其原版等高线背景实现。保留上游 MIT 署名，详见 [第三方说明](THIRD_PARTY_NOTICES.md)。没有引入上游的宿主注入逻辑或游戏美术素材。
+**直接使用的上游**
 
-本项目使用的框架与工具包括 [Tauri](https://v2.tauri.app/)、[Vue](https://vuejs.org/)、[Vite](https://vite.dev/) 与 [Pinia](https://pinia.vuejs.org/)。第三方依赖遵循各自许可证。仓库其余部分目前尚未指定项目许可证。线程修复引入的 Cockpit Tools 原版源码按 CC BY-NC-SA 4.0 使用与分发，署名、非商业及相同共享要求见 [原样移植说明](src-tauri/crates/cockpit-session-compat/NOTICE.md)。
+- [yetone/magpie](https://github.com/yetone/magpie)（MIT）：模型与连接、供应商、路由、路由组与网关背后的协议转换和路由引擎，以及这几页的原版界面。Atelier 将其编译为 `atelier-router` 随应用打包，只增加宿主入口、本机认证与皮肤覆盖。
+- [DDDuoDuo/EndfieldHUD](https://github.com/DDDuoDuo/EndfieldHUD)（MIT）：环形 HUD 的原生 Swift 渲染器，以及前端改写使用的设计令牌与动效。
+- [Yang-huai406/GPT-Dragon-Girl](https://github.com/Yang-huai406/GPT-Dragon-Girl)（MIT）：桌宠 GPT小龙娘，源自 [MeteorNOX](https://github.com/MeteorNOX) 的 [DeepSeek-Balance-Whale-Widget](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget)。
+- [jlcodes99/cockpit-tools](https://github.com/jlcodes99/cockpit-tools)（CC BY-NC-SA 4.0）：线程可见性与历史索引修复核心。按署名、非商业及相同方式共享的要求使用，见 [原样移植说明](src-tauri/crates/cockpit-session-compat/NOTICE.md)。
+- [Ponytail](https://github.com/DietrichGebert/ponytail) 与 [Stop That Shit](https://github.com/lennney/stop-that-shit)（MIT）：行为插件页管理的两个插件，安装时从官方仓库下载固定版本。
+
+**参考与对齐**
+
+- [borawong/AiMaMi](https://github.com/borawong/AiMaMi)（Apache-2.0）：维护工具与系统诊断按其 1.2.7 安装版的行为与文案对齐，线程管理的布局也参考了它的线程工作区。
+- [MaiBot](https://github.com/Mai-with-u/MaiBot) 的 millennium「千禧主题」：千禧机壳皮肤的视觉灵感，以及 README 的展示组织方式。Atelier 借鉴米色机壳、下沉屏幕与键帽的视觉语言，独立实现界面、封面、图标和 README 素材，没有复制上游代码、角色、品牌或素材。
+- [ymh0000123/dsh-theme-endfield](https://github.com/ymh0000123/dsh-theme-endfield)（MIT）：终末地皮肤早期的主题令牌、等高线背景与开屏节奏。背景和字标现已改为本项目实现，开屏样式仍保留其署名。
+- [Talos Pioneers 的公开蓝图](https://talospioneers.com/ko/blueprints/01kfqf16md079mjj0445phk8b1)：路由页俯视设备与传送带构图的参考，以 SVG / CSS 重绘。
+
+**字体与数据**
+
+macOS 原生环形 HUD 使用 [HarmonyOS Sans](https://developer.huawei.com/consumer/cn/design/resource/)（HarmonyOS Sans Fonts License Agreement）与 [Noto Sans SC](https://github.com/google/fonts)（OFL-1.1）；地图来自 [Natural Earth](https://www.naturalearthdata.com/)（公有领域）与 [NOAA ETOPO 2022](https://doi.org/10.25921/fd45-gt74)（CC0-1.0）。
+
+**框架与工具**
+
+[Tauri](https://v2.tauri.app/)、[Vue](https://vuejs.org/)、[Vite](https://vite.dev/)、[Pinia](https://pinia.vuejs.org/) 与 [Go](https://go.dev/)。第三方依赖遵循各自许可证，仓库其余部分目前尚未指定项目许可证。Atelier 是独立项目，与 OpenAI、《明日方舟：终末地》及其权利方均无官方关联。
 
 <div align="center">
 
