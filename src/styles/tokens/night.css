@@ -28,11 +28,23 @@
 
   --positive: #5fc08e;
   --positive-wash: #5fc08e1a;
+  --positive-line: #2f5f47;
   --caution: #e8b04b;
   --caution-wash: #e8b04b1a;
+  --caution-line: #6b5524;
   --negative: #ff7a6e;
   --negative-wash: #ff7a6e1a;
+  --negative-line: #6e3530;
   --unknown: #a1a99a;
+
+  /* 面板：普通面板半透明叠在网格画布上，详情类面板略亮并带渐变。 */
+  --panel-fill: #161a16eb;
+  --panel-raised: linear-gradient(180deg, #242a24f5, #161a16f5);
+  --grid-line: #e8ebe109;
+
+  /* 数据与英文标签字体。不随包分发字体，取系统内置。 */
+  --font-data: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
+  --font-label: 'Avenir Next', 'Helvetica Neue', system-ui, sans-serif;
 
   --screen: #0b0d0b;
   --on-screen: #e8ebe1;

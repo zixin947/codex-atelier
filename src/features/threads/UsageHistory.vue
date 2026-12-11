@@ -76,7 +76,7 @@ const labels = computed(() =>
 .thread-history {
   margin-top: 24px;
   padding-top: 20px;
-  border-top: 1px solid var(--thread-border);
+  border-top: 1px solid var(--hairline);
 }
 .thread-section-label {
   gap: 8px;
@@ -93,25 +93,25 @@ svg {
 }
 svg text {
   fill: var(--muted);
-  font: 9px var(--font-mono);
+  font: 9px var(--font-data);
 }
 .history-grid {
-  stroke: var(--thread-border);
+  stroke: var(--hairline);
   stroke-width: 1;
 }
 .history-line {
   fill: none;
-  stroke: var(--thread-teal);
+  stroke: var(--signal);
   stroke-width: 2;
   stroke-linejoin: round;
 }
 .history-area {
-  fill: var(--thread-teal);
+  fill: var(--signal);
   opacity: 0.1;
 }
 circle {
-  fill: var(--thread-teal);
-  stroke: var(--paper);
+  fill: var(--signal);
+  stroke: var(--surface);
   stroke-width: 2;
 }
 circle:focus {
@@ -120,28 +120,28 @@ circle:focus {
   stroke-width: 3;
 }
 .history-readout {
-  font: 10px var(--font-mono);
+  font: 10px var(--font-data);
   color: var(--ink);
 }
 .history-model-heading {
   margin-top: 24px;
   padding-top: 20px;
-  border-top: 1px solid var(--thread-border);
+  border-top: 1px solid var(--hairline);
 }
 .history-model {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 18px 0;
-  border-bottom: 1px solid var(--thread-border);
-  font-size: 11px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--hairline);
+  font-size: 12px;
 }
 .history-model span {
   overflow-wrap: anywhere;
 }
 .history-model strong {
-  font-family: var(--font-mono);
+  font-family: var(--font-data);
   white-space: nowrap;
 }
 </style>

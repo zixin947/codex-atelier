@@ -138,6 +138,13 @@ async function previewStartup() {
 }
 /* 未迁移的旧页面：放在浅色托盘里，保留原来的浅色令牌。迁移后的页面在路由里标
    meta.night，直接铺在深色画布上。 */
+/* 已迁移页面铺 48px 的淡网格，对应设计稿 B 的画布。 */
+.workstation.night main:not(.legacy-sheet) {
+  background-image:
+    linear-gradient(var(--grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
 main.legacy-sheet {
   margin: 10px 10px 10px 0;
   border-radius: 14px;

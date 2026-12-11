@@ -17,6 +17,9 @@ import {
 } from './model'
 import './threads.css'
 import UsageHistory from './UsageHistory.vue'
+import PageHeader from '../../shared/night/PageHeader.vue'
+import Readouts, { type Readout } from '../../shared/night/Readouts.vue'
+import RingGauge from '../../shared/night/RingGauge.vue'
 const catalog = ref<ThreadCatalog | null>(null)
 const busy = ref(false),
   error = ref(''),
@@ -38,7 +41,8 @@ const search = ref(''),
   range = ref('all'),
   tab = ref('usage'),
   grouped = ref(true),
-  showDetail = ref(true)
+  showDetail = ref(true),
+  allProjects = ref(false)
 const page = ref(1),
   checked = ref<string[]>([]),
   plan = ref<ThreadPlan | null>(null),
@@ -123,6 +127,22 @@ const projects = computed(() =>
   })),
 )
 const models = computed(() => [...new Set(rows.value.map((r) => r.model).filter(Boolean))])
+// 项目按线程数排序，默认只显示前几个；当前选中的项目始终可见。
+const projectLimit = 6
+const shownProjects = computed(() => {
+  const ranked = [...projects.value].sort((a, b) => b.count - a.count)
+  if (allProjects.value) return ranked
+  const top = ranked.slice(0, projectLimit)
+  const active = ranked.find((p) => p.path === project.value)
+  return active && !top.includes(active) ? [...top, active] : top
+})
+const kinds = computed(() => {
+  const count = { conversation: 0, subtask: 0, unverified: 0 }
+  for (const r of rows.value) count[threadKind(r)]++
+  return count
+})
+const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / 40)))
+const pad = (n: number) => String(n).padStart(2, '0')
 const visible = computed(() => filtered.value.slice((page.value - 1) * 40, page.value * 40))
 const groups = computed(() =>
   grouped.value
@@ -156,6 +176,51 @@ const canAlignTargets = computed(
 const segments = computed(() => (detail.value?.usage ? usageSegments(detail.value.usage) : []))
 const segmentLabels = ['输入（非缓存）', '缓存输入', '输出（非推理）', '推理输出']
 const segmentTotal = computed(() => segments.value.reduce((a, b) => a + b, 0))
+const cacheShare = computed(() =>
+  detail.value?.usage?.input ? detail.value.usage.cached / detail.value.usage.input : null,
+)
+const sourceLabel = computed(() =>
+  catalog.value?.source === 'demo'
+    ? '演示数据 · 不连接本机'
+    : catalog.value?.listingSource === 'official'
+      ? '官方线程列表 · 本机索引补充'
+      : catalog.value?.listingSource === 'index'
+        ? '本机线程索引 · 跨 Provider'
+        : catalog.value
+          ? '原始索引 · 官方列表未确认'
+          : '尚未读取',
+)
+const readouts = computed<Readout[]>(() => {
+  const a = aggregate.value
+  return [
+    {
+      label: 'Threads · 当前筛选',
+      value: String(filtered.value.length),
+      hint: `${projects.value.length} 个项目 · ${totals.value.archived} 条已归档`,
+    },
+    {
+      label: 'Tokens · 已记录',
+      value: compact(totals.value.tokens),
+      hint: `${totals.value.known} / ${filtered.value.length} 条索引有记录`,
+    },
+    {
+      label: 'Cache · 缓存命中',
+      value: a.input ? `${((a.cached / a.input) * 100).toFixed(1)}%` : '—',
+      hint: a.known ? `缓存 ${compact(a.cached)} / 输入 ${compact(a.input)}` : '解析记录后统计',
+      tone: 'signal',
+    },
+    {
+      label: 'Output · 输出',
+      value: a.known ? compact(a.output) : '—',
+      hint: '含推理 · 已解析部分',
+    },
+    {
+      label: 'Files · 记录文件',
+      value: a.count ? bytes(a.bytes) : '—',
+      hint: `${a.count} / ${filtered.value.length} 条已解析`,
+    },
+  ]
+})
 const targets = computed(() =>
   checked.value.length ? checked.value : selected.value ? [selected.value] : [],
 )
@@ -350,96 +415,91 @@ onMounted(() => {
 })
 </script>
 <template>
-  <section class="threads-page">
-    <header class="thread-heading">
-      <div>
-        <p class="thread-eyebrow">ARCHIVE / WORKSPACE RECORDS</p>
-        <h1>线程管理<span class="thread-edition">06</span></h1>
-        <p>保留上下文，让每一次探索都有迹可循。</p>
-      </div>
-      <div class="thread-heading-actions">
-        <span class="thread-source">{{
-          catalog?.source === 'demo'
-            ? '演示数据 · 不连接本机'
-            : catalog?.listingSource === 'official'
-              ? '官方线程列表 · 本机索引补充'
-              : catalog?.listingSource === 'index'
-                ? '本机线程索引 · 跨 Provider'
-                : catalog
-                  ? '原始索引 · 官方列表未确认'
-                  : '尚未读取'
-        }}</span
-        ><button class="button" :disabled="busy" @click="load">
-          <Icon name="refresh" :class="{ spinning: busy }" />{{ busy ? '更新中…' : '刷新' }}
-        </button>
-      </div>
-    </header>
-    <p v-if="error" class="thread-alert" role="alert">{{ error }}</p>
-    <p v-if="notice" class="thread-notice" role="status">
-      {{ notice }}<button aria-label="关闭通知" @click="notice = ''">×</button>
+  <section class="n-page threads">
+    <PageHeader sector="09" path="LOCAL / THREAD ARCHIVE" title="线程管理" en="THREADS">
+      <template #description
+        >索引存在不代表能续聊；缺少记录文件也不等于无效，不会自动删除。<span class="n-tag source">{{
+          sourceLabel
+        }}</span></template
+      >
+      <button
+        v-if="catalog?.provider && alignable.length"
+        class="n-btn"
+        :class="{ caution: mismatch.length }"
+        :disabled="busy"
+        @click="openAlignment('all')"
+      >
+        <Icon name="shield" :size="15" />线程对齐检查<template v-if="mismatch.length">
+          · {{ mismatch.length }} 项与当前连接不同</template
+        >
+      </button>
+      <button class="n-btn" :disabled="busy || !catalog" @click="openBackups">操作备份</button>
+      <button class="n-btn" :disabled="busy" @click="load">
+        <Icon name="refresh" :size="15" :class="{ spinning: busy }" />{{
+          busy ? '更新中…' : '刷新'
+        }}
+      </button>
+    </PageHeader>
+
+    <p v-if="error" class="n-note negative" role="alert">
+      <span>{{ error }}</span>
     </p>
-    <p v-for="w in catalog?.warnings" :key="w" class="thread-alert">{{ w }}</p>
-    <div v-if="!catalog" class="thread-welcome" role="status">
+    <p v-if="notice" class="n-note positive" role="status">
+      <span>{{ notice }}</span
+      ><button aria-label="关闭通知" @click="notice = ''">×</button>
+    </p>
+    <p v-for="w in catalog?.warnings" :key="w" class="n-note caution">
+      <span>{{ w }}</span>
+    </p>
+
+    <div v-if="!catalog" class="n-panel n-empty" role="status">
       <Icon :name="busy ? 'refresh' : 'history'" :class="{ spinning: busy }" :size="32" />
       <h2>{{ busy ? '正在载入线程…' : '暂时无法载入线程' }}</h2>
-      <button v-if="!busy" class="button" @click="load">重试</button>
+      <button v-if="!busy" class="n-btn" @click="load">重试</button>
     </div>
     <template v-else>
-      <p class="thread-notice">
-        按本机索引和父子关系区分普通对话与子任务，跨 Provider
-        保留记录；索引存在不代表可成功续聊。已载入索引
-        {{ rows.length }} 条 · 普通对话
-        {{ rows.filter((r) => threadKind(r) === 'conversation').length }} · 子任务
-        {{ rows.filter((r) => threadKind(r) === 'subtask').length }} · 未验证
-        {{
-          rows.filter((r) => threadKind(r) === 'unverified').length
-        }}。缺少记录文件不等于无效对话；未验证记录可切换范围查看，不会自动删除。
-      </p>
-      <div class="thread-summary">
-        <article class="thread-stat thread-stat-main">
-          <span>THREADS / 当前筛选</span
-          ><strong>{{ filtered.length.toString().padStart(2, '0') }}<small>条线程</small></strong>
-          <div>{{ projects.length }} 个项目 <i /> {{ totals.archived }} 条已归档</div>
-        </article>
-        <article class="thread-stat">
-          <span>已记录 TOKEN</span><strong>{{ compact(totals.tokens) }}</strong>
-          <div>{{ totals.known }} / {{ filtered.length }} 条索引有记录</div>
-        </article>
-        <article class="thread-stat">
-          <span>缓存命中</span
-          ><strong>{{
-            aggregate.input ? `${((aggregate.cached / aggregate.input) * 100).toFixed(1)}%` : '—'
-          }}</strong>
-          <div>已解析记录 · 缓存 / 输入</div>
-        </article>
-        <article class="thread-stat">
-          <span>记录文件</span><strong>{{ aggregate.count ? bytes(aggregate.bytes) : '—' }}</strong>
-          <div>{{ aggregate.count }} / {{ filtered.length }} 条已解析</div>
-        </article>
-        <article class="thread-stat">
-          <span>输入 TOKEN</span
-          ><strong>{{ aggregate.known ? compact(aggregate.input) : '—' }}</strong>
-          <div>含缓存 · 已解析部分</div>
-        </article>
-        <article class="thread-stat">
-          <span>缓存输入</span
-          ><strong>{{ aggregate.known ? compact(aggregate.cached) : '—' }}</strong>
-          <div>输入的一部分</div>
-        </article>
-        <article class="thread-stat">
-          <span>输出 TOKEN</span
-          ><strong>{{ aggregate.known ? compact(aggregate.output) : '—' }}</strong>
-          <div>含推理 · 已解析部分</div>
-        </article>
+      <Readouts :items="readouts" />
+
+      <div class="projects" role="group" aria-label="项目筛选">
+        <span class="n-label">Project</span>
+        <button class="n-chip" :aria-pressed="!project" @click="project = ''">
+          <span>全部</span><span class="n-num">{{ scoped.length }}</span>
+        </button>
+        <button
+          v-for="p in shownProjects"
+          :key="p.path"
+          class="n-chip"
+          :aria-pressed="project === p.path"
+          :title="p.path"
+          @click="project = p.path"
+        >
+          <span>{{ p.name }}</span
+          ><span class="n-num">{{ p.count }}</span>
+        </button>
+        <button
+          v-if="projects.length > projectLimit"
+          class="n-btn quiet small"
+          :aria-expanded="allProjects"
+          @click="allProjects = !allProjects"
+        >
+          {{ allProjects ? '收起项目' : `+ ${projects.length - projectLimit} 个项目` }}
+        </button>
       </div>
-      <div class="thread-toolbar">
-        <select v-model="scope" aria-label="线程统计范围">
-          <option value="conversation">普通对话</option>
-          <option value="subtask">子任务</option>
-          <option value="unverified">未验证索引</option>
-          <option value="all">全部索引</option>
+
+      <div class="toolbar">
+        <label class="n-field search"
+          ><Icon name="search" :size="15" /><input
+            v-model="search"
+            aria-label="搜索线程"
+            placeholder="搜索线程、项目、路径或模型"
+        /></label>
+        <select v-model="scope" class="n-select" aria-label="线程统计范围">
+          <option value="conversation">普通对话 · {{ kinds.conversation }}</option>
+          <option value="subtask">子任务 · {{ kinds.subtask }}</option>
+          <option value="unverified">未验证索引 · {{ kinds.unverified }}</option>
+          <option value="all">全部索引 · {{ rows.length }}</option>
         </select>
-        <div class="thread-segments" aria-label="归档筛选">
+        <div class="n-seg" role="group" aria-label="归档筛选">
           <button
             v-for="item in [
               { v: 'all', t: '全部' },
@@ -453,165 +513,200 @@ onMounted(() => {
             {{ item.t }}
           </button>
         </div>
-        <label class="thread-search"
-          ><Icon name="search" /><input
-            v-model="search"
-            aria-label="搜索线程"
-            placeholder="搜索线程、项目、路径或模型"
-        /></label>
-        <select v-model="model" aria-label="模型筛选">
+        <select v-model="model" class="n-select" aria-label="模型筛选">
           <option value="">全部模型</option>
           <option v-for="m in models" :key="m">{{ m }}</option>
         </select>
-        <select v-model="sort" aria-label="排序">
+        <select v-model="sort" class="n-select" aria-label="排序">
           <option value="updated">最近更新</option>
           <option value="tokens">Token 用量</option>
           <option value="title">标题</option>
         </select>
-        <button
-          v-if="catalog.provider && alignable.length"
-          class="button"
-          :disabled="busy"
-          @click="openAlignment('all')"
-        >
-          <Icon name="shield" />线程对齐检查<span v-if="mismatch.length">
-            · {{ mismatch.length }} 项与当前连接不同</span
-          >
-        </button>
-      </div>
-      <div class="thread-subtoolbar">
-        <span>{{ checked.length ? `已选 ${checked.length} 条` : `${filtered.length} 条结果` }}</span
-        ><button :disabled="!targets.length || busy" @click="preview('archive', 'true')">
-          归档</button
-        ><button :disabled="!targets.length || busy" @click="preview('archive', 'false')">
-          取消归档</button
-        ><button :disabled="busy" @click="openBackups">操作备份</button
-        ><button @click="scanUsage">
-          {{ scanning ? `停止解析 ${scanned}/${visible.length}` : '解析本页用量' }}</button
-        ><button
-          class="button primary thread-sync-button"
-          :disabled="
-            (checked.length ? !canAlignTargets : !alignable.length) || !catalog.provider || busy
-          "
-          :title="checked.length ? `同步勾选的 ${checked.length} 条主对话` : '同步全部主对话'"
-          @click="openAlignment(checked.length ? 'selected' : 'all')"
-        >
-          <Icon name="refresh" :size="16" />同步线程</button
-        ><span v-if="scanFailures">{{ scanFailures }} 条解析失败</span>
-        <span class="thread-toolbar-spacer" /><select v-model="range" aria-label="时间范围">
+        <select v-model="range" class="n-select" aria-label="时间范围">
           <option value="all">全部时间</option>
           <option value="today">今天</option>
           <option value="week">近 7 天</option>
-          <option value="custom">自定义日期</option></select
-        ><template v-if="range === 'custom'"
-          ><input v-model="start" type="date" aria-label="开始日期" /><input
+          <option value="custom">自定义日期</option>
+        </select>
+        <template v-if="range === 'custom'"
+          ><input v-model="start" class="n-input" type="date" aria-label="开始日期" /><input
             v-model="end"
+            class="n-input"
             type="date"
-            aria-label="结束日期" /></template
-        ><button
-          :aria-pressed="grouped"
-          title="项目分组"
-          aria-label="项目分组"
-          @click="grouped = !grouped"
-        >
-          <Icon name="box" /></button
-        ><button
-          :aria-pressed="showDetail"
-          title="详情面板"
-          aria-label="详情面板"
-          @click="showDetail = !showDetail"
-        >
-          <Icon name="book" />
-        </button>
-      </div>
-      <div class="thread-workspace" :class="{ 'without-detail': !showDetail }">
-        <aside class="thread-projects" aria-label="项目目录">
-          <div class="thread-section-label">
-            项目 <span>{{ projects.length }}</span>
-          </div>
-          <button :aria-pressed="project === ' ' || project === ''" @click="project = ''">
-            全部线程 <span>{{ rows.length }}</span></button
-          ><button
-            v-for="p in projects"
-            :key="p.path"
-            :aria-pressed="project === p.path"
-            :title="p.path"
-            @click="project = p.path"
+            aria-label="结束日期"
+        /></template>
+        <span class="toggles">
+          <button
+            class="n-btn icon"
+            :aria-pressed="grouped"
+            title="按项目分组"
+            aria-label="项目分组"
+            @click="grouped = !grouped"
           >
-            <Icon name="box" :size="14" /><span>{{ p.name }}</span
-            ><small>{{ p.count }}</small>
+            <Icon name="box" :size="16" /></button
+          ><button
+            class="n-btn icon"
+            :aria-pressed="showDetail"
+            title="详情面板"
+            aria-label="详情面板"
+            @click="showDetail = !showDetail"
+          >
+            <Icon name="book" :size="16" />
           </button>
-          <div class="thread-project-footer">
-            <span>LOCAL ARCHIVE</span>
-            <p>上下文留在本机<br />按需读取，不上传</p>
-            <i />
-          </div>
-        </aside>
-        <div class="thread-list">
-          <div class="thread-list-head">
-            <input
-              type="checkbox"
-              aria-label="选择当前页全部线程"
-              :checked="visible.length > 0 && visible.every((r) => checked.includes(r.id))"
-              @change="togglePage"
-            /><span>线程 / THREAD</span><span>Token</span><span>更新</span>
-          </div>
-          <div v-if="!filtered.length" class="thread-empty">
-            <Icon name="search" :size="28" />
-            <h3>没有匹配的线程</h3>
-            <p>试试其他关键词或调整筛选范围。</p>
-          </div>
-          <section v-for="g in groups" :key="g.path" class="thread-group">
-            <h3 v-if="grouped">
-              <Icon name="chevron" :size="12" />{{ g.name }}<span>{{ g.rows.length }} 条</span>
-            </h3>
-            <div
-              v-for="r in g.rows"
-              :key="r.id"
-              class="thread-row"
-              :class="{ selected: r.id === selected }"
+        </span>
+      </div>
+
+      <div class="workspace" :class="{ 'with-detail': showDetail }">
+        <section class="n-panel list" aria-label="线程列表">
+          <div class="list-actions">
+            <span class="count">{{
+              checked.length ? `已选 ${checked.length} 条` : `${filtered.length} 条结果`
+            }}</span
+            ><button
+              class="n-link"
+              :disabled="!targets.length || busy"
+              @click="preview('archive', 'true')"
             >
-              <input
-                v-model="checked"
-                type="checkbox"
-                :value="r.id"
-                :aria-label="`选择 ${r.title}`"
-              /><button class="thread-row-main" @click="choose(r.id)">
-                <span class="thread-row-title"
-                  ><span class="thread-title-text">{{ r.title || '未命名线程' }}</span
-                  ><Icon v-if="r.provider !== catalog.provider" name="alert" :size="13" /></span
-                ><span class="thread-row-meta"
-                  >{{ r.archived ? '已归档' : '未归档' }}<i />{{ r.model || '模型未记录' }}<i />{{
-                    r.provider || 'Provider 未记录'
-                  }}</span
-                ></button
-              ><span class="thread-row-number"
-                >{{ compact(r.tokens) }}<small>{{ cacheRate(r.id) }}</small></span
-              ><time>{{ date(r.updatedAt) }}</time>
+              归档</button
+            ><button
+              class="n-link"
+              :disabled="!targets.length || busy"
+              @click="preview('archive', 'false')"
+            >
+              取消归档</button
+            ><button class="n-link" @click="scanUsage">
+              {{ scanning ? `停止解析 ${scanned}/${visible.length}` : '解析本页用量' }}</button
+            ><button
+              class="n-btn primary thread-sync-button"
+              :disabled="
+                (checked.length ? !canAlignTargets : !alignable.length) || !catalog.provider || busy
+              "
+              :title="checked.length ? `同步勾选的 ${checked.length} 条主对话` : '同步全部主对话'"
+              @click="openAlignment(checked.length ? 'selected' : 'all')"
+            >
+              同步线程
+            </button>
+            <span v-if="scanFailures" class="failures">{{ scanFailures }} 条解析失败</span>
+          </div>
+          <div class="table-scroll">
+            <table class="n-table">
+              <colgroup>
+                <col class="col-check" />
+                <col />
+                <col class="col-number" />
+                <col class="col-number" />
+                <col class="col-time" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th scope="col">
+                    <input
+                      type="checkbox"
+                      aria-label="选择当前页全部线程"
+                      :checked="visible.length > 0 && visible.every((r) => checked.includes(r.id))"
+                      @change="togglePage"
+                    />
+                  </th>
+                  <th scope="col">线程</th>
+                  <th scope="col" class="end">Token</th>
+                  <th scope="col" class="end">缓存</th>
+                  <th scope="col" class="end">更新</th>
+                </tr>
+              </thead>
+              <tbody v-for="g in groups" :key="g.path">
+                <tr v-if="grouped" class="group-row">
+                  <th scope="rowgroup" colspan="5">
+                    <span>{{ g.name }}</span
+                    ><span class="n-num">{{ g.rows.length }} 条</span>
+                  </th>
+                </tr>
+                <tr v-for="r in g.rows" :key="r.id" :class="{ selected: r.id === selected }">
+                  <td>
+                    <input
+                      v-model="checked"
+                      type="checkbox"
+                      :value="r.id"
+                      :aria-label="`选择 ${r.title}`"
+                    />
+                  </td>
+                  <th scope="row">
+                    <button class="row-main" @click="choose(r.id)">
+                      <span class="title"
+                        ><span class="title-text">{{ r.title || '未命名线程' }}</span
+                        ><span
+                          v-if="r.provider !== catalog.provider"
+                          class="mismatch"
+                          role="img"
+                          aria-label="Provider 与当前连接不同"
+                          title="Provider 与当前连接不同"
+                          ><Icon name="alert" :size="13" /></span
+                      ></span>
+                      <span class="meta"
+                        >{{ grouped ? '' : `${projectName(r.cwd)} · `
+                        }}{{ r.model || '模型未记录' }} · {{ r.provider || 'Provider 未记录'
+                        }}{{ r.archived ? ' · 已归档' : '' }}</span
+                      >
+                    </button>
+                  </th>
+                  <td class="end n-num">{{ compact(r.tokens) }}</td>
+                  <td class="end n-num">{{ cacheRate(r.id) }}</td>
+                  <td class="end n-num time">{{ date(r.updatedAt) }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <div v-if="!filtered.length" class="n-empty">
+              <Icon name="search" :size="28" />
+              <h3>没有匹配的线程</h3>
+              <p>试试其他关键词或调整筛选范围。</p>
             </div>
-          </section>
-          <footer class="thread-pagination">
-            <span>{{ page }} / {{ Math.max(1, Math.ceil(filtered.length / 40)) }}</span
-            ><button :disabled="page <= 1" @click="page--">上一页</button
-            ><button :disabled="page * 40 >= filtered.length" @click="page++">下一页</button>
+          </div>
+          <footer class="list-foot">
+            <span>每页 40 条</span>
+            <span class="pager"
+              ><button
+                class="n-btn small icon"
+                aria-label="上一页"
+                :disabled="page <= 1"
+                @click="page--"
+              >
+                ‹</button
+              ><span class="n-num">{{ pad(page) }} / {{ pad(pages) }}</span
+              ><button
+                class="n-btn small icon"
+                aria-label="下一页"
+                :disabled="page >= pages"
+                @click="page++"
+              >
+                ›
+              </button></span
+            >
           </footer>
-        </div>
-        <aside v-if="showDetail" class="thread-detail" aria-label="线程详情">
-          <template v-if="current"
-            ><div class="thread-detail-top">
-              <span>{{ projectName(current.cwd) }}</span
-              ><button aria-label="关闭详情" @click="showDetail = false">
-                <Icon name="close" :size="16" />
+        </section>
+
+        <aside
+          v-if="showDetail"
+          class="n-panel raised detail"
+          data-corner="tr"
+          aria-label="线程详情"
+        >
+          <template v-if="current">
+            <div class="detail-top">
+              <span class="n-label">Record · {{ projectName(current.cwd) }}</span
+              ><button class="n-btn small icon" aria-label="关闭详情" @click="showDetail = false">
+                <Icon name="close" :size="14" />
               </button>
             </div>
-            <p class="thread-eyebrow">SELECTED RECORD</p>
             <h2>{{ current.title || '未命名线程' }}</h2>
-            <div class="thread-detail-tags">
-              <span>{{ current.archived ? '已归档' : '未归档' }}</span
-              ><span>{{ detail?.turns ?? '—' }} 轮</span><span>{{ current.provider }}</span>
+            <div class="tags">
+              <span class="n-tag">{{ current.archived ? '已归档' : '未归档' }}</span
+              ><span class="n-tag">{{ detail?.turns ?? '—' }} 轮</span
+              ><span class="n-tag n-num">{{ current.provider || 'Provider 未记录' }}</span
+              ><span v-if="current.provider !== catalog.provider" class="n-tag caution"
+                >与当前连接不同</span
+              >
             </div>
             <div
-              class="thread-tabs"
+              class="n-tabs"
               role="tablist"
               aria-label="线程详情分类"
               @keydown="
@@ -642,57 +737,66 @@ onMounted(() => {
                 {{ t.t }}
               </button>
             </div>
-            <div v-if="detailBusy" class="thread-empty" role="status">
+            <div v-if="detailBusy" class="n-empty" role="status">
               <Icon name="refresh" class="spinning" />正在解析所选记录…
             </div>
-            <p v-else-if="detailError" class="thread-alert" role="alert">{{ detailError }}</p>
-            <template v-else-if="detail"
-              ><p v-for="w in detail.warnings" :key="w" class="thread-detail-warning">{{ w }}</p>
-              <p v-if="detail.encrypted" class="thread-detail-warning">
-                包含加密历史。切换 Provider 后不保证能继续使用。
+            <p v-else-if="detailError" class="n-note negative" role="alert">
+              <span>{{ detailError }}</span>
+            </p>
+            <template v-else-if="detail">
+              <p v-for="w in detail.warnings" :key="w" class="n-note caution">
+                <span>{{ w }}</span>
               </p>
-              <div v-if="tab === 'usage'" class="thread-usage">
-                <span class="thread-section-label"
-                  >已记录 Token
-                  <small>{{ detail.complete ? '已解析' : '部分 / 未知' }}</small></span
-                ><strong>{{ compact(detail.usage?.total ?? null) }}<small>Tokens</small></strong>
-                <div v-if="detail.usage" class="thread-token-bar" aria-label="Token 构成">
+              <p v-if="detail.encrypted" class="n-note caution">
+                <span>包含加密历史。切换 Provider 后不保证能继续使用。</span>
+              </p>
+              <div v-if="tab === 'usage'" class="usage">
+                <div class="usage-head">
+                  <RingGauge :value="cacheShare" />
+                  <div>
+                    <div class="n-num total">{{ compact(detail.usage?.total ?? null) }}</div>
+                    <div class="hint">
+                      已记录 Token · 缓存
+                      {{ cacheShare === null ? '—' : `${(cacheShare * 100).toFixed(1)}%` }} ·
+                      {{ detail.complete ? '已解析' : '部分 / 未知' }}
+                    </div>
+                  </div>
+                </div>
+                <div v-if="detail.usage" class="token-bar" aria-label="Token 构成">
                   <i
                     v-for="(n, i) in segments"
                     :key="i"
+                    :class="`segment-${i}`"
                     :style="{ width: `${segmentTotal ? (n / segmentTotal) * 100 : 0}%` }"
                   />
                 </div>
-                <dl v-if="detail.usage">
+                <dl class="facts">
                   <div v-for="(n, i) in segments" :key="i">
                     <dt><i :class="`segment-${i}`" />{{ segmentLabels[i] }}</dt>
-                    <dd>{{ compact(n) }}</dd>
+                    <dd class="n-num">{{ compact(n) }}</dd>
+                  </div>
+                  <div>
+                    <dt>记录文件</dt>
+                    <dd class="n-num">{{ bytes(detail.bytes) }}</dd>
+                  </div>
+                  <div>
+                    <dt>更新</dt>
+                    <dd class="n-num">{{ date(current.updatedAt) }}</dd>
                   </div>
                 </dl>
-                <div class="thread-usage-foot">
-                  <span
-                    >缓存命中<strong>{{
-                      detail.usage?.input
-                        ? `${((detail.usage.cached / detail.usage.input) * 100).toFixed(1)}%`
-                        : '—'
-                    }}</strong></span
-                  ><span
-                    >记录文件<strong>{{ bytes(detail.bytes) }}</strong></span
-                  >
-                </div>
-                <p class="thread-detail-note">
+                <p class="note">
                   累计快照取最后一次记录，不将重复快照相加。与索引统计可能存在更新时间差。
                 </p>
                 <UsageHistory :detail="detail" />
               </div>
-              <div v-else-if="tab === 'tools'" class="thread-tools">
+              <div v-else-if="tab === 'tools'" class="tools">
                 <div v-for="tool in detail.tools" :key="tool.name">
                   <code>{{ tool.name }}</code
-                  ><b>{{ tool.count }}</b>
+                  ><b class="n-num">{{ tool.count }}</b>
                 </div>
-                <p v-if="!detail.tools.length">没有解析到工具调用。</p>
+                <p v-if="!detail.tools.length" class="note">没有解析到工具调用。</p>
               </div>
-              <dl v-else-if="tab === 'metadata'" class="thread-metadata">
+              <dl v-else-if="tab === 'metadata'" class="metadata">
                 <template
                   v-for="(v, k) in {
                     ID: current.id,
@@ -710,31 +814,32 @@ onMounted(() => {
                   <dd>{{ v }}</dd></template
                 >
               </dl>
-              <div v-else class="thread-messages">
+              <div v-else class="messages">
                 <article v-for="(m, i) in detail.messages" :key="i">
-                  <b>{{ m.role }}</b>
+                  <b class="n-label">{{ m.role }}</b>
                   <p>{{ m.text }}</p>
                 </article>
-                <p v-if="!detail.messages.length">没有可展示的消息正文。</p>
+                <p v-if="!detail.messages.length" class="note">没有可展示的消息正文。</p>
               </div>
             </template>
-            <footer class="thread-detail-actions">
-              <button class="button" :disabled="!detail" @click="tab = 'messages'">
+            <footer class="detail-actions">
+              <button class="n-btn light" :disabled="!detail" @click="tab = 'messages'">
                 <Icon name="book" :size="14" />查看对话
               </button>
-              <button class="button" @click="copy"><Icon name="copy" :size="14" />ID</button
-              ><button class="button" :disabled="!detail || detailBusy" @click="download('md')">
+              <button class="n-btn" @click="copy"><Icon name="copy" :size="14" />ID</button
+              ><button class="n-btn" :disabled="!detail || detailBusy" @click="download('md')">
                 <Icon name="download" :size="14" />Markdown</button
-              ><button class="button" :disabled="!detail || detailBusy" @click="download('json')">
+              ><button class="n-btn" :disabled="!detail || detailBusy" @click="download('json')">
                 JSON
               </button>
-            </footer></template
-          >
-          <div v-else class="thread-empty">选择一条线程查看详情。</div>
+            </footer>
+          </template>
+          <div v-else class="n-empty">选择一条线程查看详情。</div>
         </aside>
       </div>
-      <footer class="thread-statusbar">
+      <footer class="statusbar n-num">
         <span><i />{{ catalog.source === 'demo' ? 'DEMO' : 'LOCAL' }} · {{ catalog.database }}</span
+        ><span>上下文留在本机，按需读取，不上传</span
         ><span>索引读取 {{ date(catalog.checkedAt) }}</span>
       </footer>
     </template>
@@ -745,96 +850,105 @@ onMounted(() => {
       @close="inspecting = false"
     />
     <Modal v-if="plan" title="确认索引变更" @close="!busy && (plan = null)"
-      ><p v-if="plan.targetProvider">
-        目标 Provider：<strong>{{ plan.targetProvider }}</strong> · 范围
-        {{ plan.selectedCount }} 条主对话
-      </p>
-      <p v-for="w in plan.warnings" :key="w" class="thread-detail-warning">{{ w }}</p>
-      <div v-if="plan.upstreamReport" class="thread-diff" aria-label="线程修复预览报告">
-        <div>
-          <b>线程修复引擎</b
-          ><span
-            >数据库更新 {{ plan.upstreamReport.updatedSqliteRowCount ?? 0 }} 项；文件时间调整
-            {{ plan.upstreamReport.changedRolloutFileCount ?? 0 }} 项</span
-          ><span
-            >目录新增 {{ plan.upstreamReport.insertedCatalogRowCount ?? 0 }} 项、移除
-            {{ plan.upstreamReport.removedCatalogRowCount ?? 0 }} 项；全局状态
-            {{ plan.upstreamReport.updatedGlobalStateEntryCount ?? 0 }} 项</span
-          ><span
-            >跳过文件 {{ plan.upstreamReport.skippedRolloutFileCount ?? 0 }} 项、数据库
-            {{ plan.upstreamReport.skippedSqliteFileCount ?? 0 }} 项</span
-          >
+      ><div class="plan">
+        <p v-if="plan.targetProvider">
+          目标 Provider：<strong>{{ plan.targetProvider }}</strong> · 范围
+          {{ plan.selectedCount }} 条主对话
+        </p>
+        <p v-for="w in plan.warnings" :key="w" class="n-note caution">
+          <span>{{ w }}</span>
+        </p>
+        <div v-if="plan.upstreamReport" class="diff" aria-label="线程修复预览报告">
+          <div>
+            <b>线程修复引擎</b
+            ><span
+              >数据库更新 {{ plan.upstreamReport.updatedSqliteRowCount ?? 0 }} 项；文件时间调整
+              {{ plan.upstreamReport.changedRolloutFileCount ?? 0 }} 项</span
+            ><span
+              >目录新增 {{ plan.upstreamReport.insertedCatalogRowCount ?? 0 }} 项、移除
+              {{ plan.upstreamReport.removedCatalogRowCount ?? 0 }} 项；全局状态
+              {{ plan.upstreamReport.updatedGlobalStateEntryCount ?? 0 }} 项</span
+            ><span
+              >跳过文件 {{ plan.upstreamReport.skippedRolloutFileCount ?? 0 }} 项、数据库
+              {{ plan.upstreamReport.skippedSqliteFileCount ?? 0 }} 项</span
+            >
+          </div>
         </div>
-      </div>
-      <details v-if="plan.upstreamReport">
-        <summary>查看上游完整报告</summary>
-        <pre class="thread-upstream-report">{{ JSON.stringify(plan.upstreamReport, null, 2) }}</pre>
-      </details>
-      <div class="thread-diff">
-        <div v-for="c in plan.changes" :key="c.id">
-          <b>{{ c.title }}</b
-          ><code>{{ c.before }} → {{ c.after }}</code>
+        <details v-if="plan.upstreamReport">
+          <summary>查看上游完整报告</summary>
+          <pre class="report">{{ JSON.stringify(plan.upstreamReport, null, 2) }}</pre>
+        </details>
+        <div class="diff">
+          <div v-for="c in plan.changes" :key="c.id">
+            <b>{{ c.title }}</b
+            ><code>{{ c.before }} → {{ c.after }}</code>
+          </div>
         </div>
-      </div>
-      <p v-if="plan.rollouts?.length">
-        另有 {{ plan.rollouts.length }} 个会话文件元数据将迁移，原文件已保存在预览备份中。
-      </p>
-      <p v-if="plan.visibilityChanges">
-        另有 {{ plan.visibilityChanges }} 项可见性标记、派生索引或文件时间戳调整，聊天文件内容不变。
-      </p>
-      <div v-if="plan.metadataChanges?.length" class="thread-diff">
-        <div v-for="m in plan.metadataChanges" :key="`${m.id}:${m.field}`">
-          <b>{{ rows.find((r) => r.id === m.id)?.title || m.id }} · {{ m.field }}</b>
-          <code
-            >{{ m.before === null ? 'NULL' : String(m.before).slice(0, 80) || '空' }} →
-            {{ String(m.after ?? 'NULL').slice(0, 80) }}</code
-          >
+        <p v-if="plan.rollouts?.length">
+          另有 {{ plan.rollouts.length }} 个会话文件元数据将迁移，原文件已保存在预览备份中。
+        </p>
+        <p v-if="plan.visibilityChanges">
+          另有
+          {{ plan.visibilityChanges }} 项可见性标记、派生索引或文件时间戳调整，聊天文件内容不变。
+        </p>
+        <div v-if="plan.metadataChanges?.length" class="diff">
+          <div v-for="m in plan.metadataChanges" :key="`${m.id}:${m.field}`">
+            <b>{{ rows.find((r) => r.id === m.id)?.title || m.id }} · {{ m.field }}</b>
+            <code
+              >{{ m.before === null ? 'NULL' : String(m.before).slice(0, 80) || '空' }} →
+              {{ String(m.after ?? 'NULL').slice(0, 80) }}</code
+            >
+          </div>
         </div>
-      </div>
-      <div v-if="plan.indexChanges?.length" class="thread-diff">
-        <div v-for="i in plan.indexChanges" :key="`${i.database}:${i.table}:${i.id}`">
-          <b>{{ i.id }} · {{ i.table }}</b
-          ><code>{{ i.database }}</code
-          ><code>{{ i.before || '空' }} → {{ i.after }}</code>
+        <div v-if="plan.indexChanges?.length" class="diff">
+          <div v-for="i in plan.indexChanges" :key="`${i.database}:${i.table}:${i.id}`">
+            <b>{{ i.id }} · {{ i.table }}</b
+            ><code>{{ i.database }}</code
+            ><code>{{ i.before || '空' }} → {{ i.after }}</code>
+          </div>
         </div>
-      </div>
-      <div v-if="plan.fileTimeChanges?.length" class="thread-diff">
-        <div v-for="t in plan.fileTimeChanges" :key="t.path">
-          <b>会话文件修改时间</b><code>{{ t.path }}</code>
-          <code
-            >{{ new Date(t.before).toLocaleString('zh-CN') }} →
-            {{ new Date(t.after).toLocaleString('zh-CN') }}</code
-          >
+        <div v-if="plan.fileTimeChanges?.length" class="diff">
+          <div v-for="t in plan.fileTimeChanges" :key="t.path">
+            <b>会话文件修改时间</b><code>{{ t.path }}</code>
+            <code
+              >{{ new Date(t.before).toLocaleString('zh-CN') }} →
+              {{ new Date(t.after).toLocaleString('zh-CN') }}</code
+            >
+          </div>
         </div>
-      </div>
-      <p v-if="!plan.changes.length && !plan.rollouts?.length && !plan.visibilityChanges">
-        没有需要修改的记录。
-      </p>
-      <label class="thread-confirm"
-        ><input v-model="confirmed" type="checkbox" />我已核对所选线程、目标 Provider
-        和上述修改范围。</label
-      >
-      <p v-if="error" role="alert" class="thread-alert">{{ error }}</p>
-      <button
-        class="button primary"
-        :disabled="
-          !confirmed ||
-          (!plan.changes.length && !plan.rollouts?.length && !plan.visibilityChanges) ||
-          busy
-        "
-        @click="apply"
-      >
-        {{ busy ? '执行中…' : '保存备份并执行' }}
-      </button></Modal
+        <p v-if="!plan.changes.length && !plan.rollouts?.length && !plan.visibilityChanges">
+          没有需要修改的记录。
+        </p>
+        <label class="confirm"
+          ><input v-model="confirmed" type="checkbox" />我已核对所选线程、目标 Provider
+          和上述修改范围。</label
+        >
+        <p v-if="error" role="alert" class="n-note negative">
+          <span>{{ error }}</span>
+        </p>
+        <button
+          class="n-btn primary"
+          :disabled="
+            !confirmed ||
+            (!plan.changes.length && !plan.rollouts?.length && !plan.visibilityChanges) ||
+            busy
+          "
+          @click="apply"
+        >
+          {{ busy ? '执行中…' : '保存备份并执行' }}
+        </button>
+      </div></Modal
     >
     <Modal v-if="backupOpen" title="索引操作备份" @close="backupOpen = false"
-      ><p>备份只保存本次修改字段；回滚前重新检查外部变化。</p>
-      <div class="thread-backups">
-        <div v-for="b in backups" :key="b.id">
-          <span>{{ date(b.createdAt) }} · {{ b.action }} · {{ b.count }} 条</span
-          ><button class="button" @click="restore(b.id)">预览回滚</button>
+      ><div class="plan">
+        <p>备份只保存本次修改字段；回滚前重新检查外部变化。</p>
+        <div class="backups">
+          <div v-for="b in backups" :key="b.id">
+            <span>{{ date(b.createdAt) }} · {{ b.action }} · {{ b.count }} 条</span
+            ><button class="n-btn small" @click="restore(b.id)">预览回滚</button>
+          </div>
+          <p v-if="!backups.length" class="note">还没有索引操作备份。</p>
         </div>
-        <p v-if="!backups.length">还没有索引操作备份。</p>
       </div></Modal
     >
   </section>

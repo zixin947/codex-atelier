@@ -17,7 +17,7 @@ export const router = createRouter({
     { path: '/workbench/requests', component: Workbench, props: { tab: 'requests' } },
     { path: '/workbench/sessions', component: Workbench, props: { tab: 'sessions' } },
     { path: '/workbench/context', component: Workbench, props: { tab: 'context' } },
-    { path: '/threads', component: Threads },
+    { path: '/threads', component: Threads, meta: { night: true } },
     { path: '/desktop-pets', component: DesktopPets },
     { path: '/plugins', component: BehaviorPlugins },
     { path: '/accounts', component: Accounts },

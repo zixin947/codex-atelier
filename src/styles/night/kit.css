@@ -1,0 +1,448 @@
+/* 夜航舱室（B 方向）基础控件。
+   全部以 n- 开头并限定在 .night 容器内：旧页面的 .button、.field 等不受影响，
+   迁移页面也不会被旧规则波及。颜色只引用 tokens/night.css 的语义名。 */
+
+/* 页面骨架 ------------------------------------------------------------- */
+
+.night .n-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  padding: 26px 32px 32px;
+}
+@media (max-width: 1100px) {
+  .night .n-page {
+    padding: 20px 20px 24px;
+  }
+}
+
+.night .n-num {
+  font-family: var(--font-data);
+  font-variant-numeric: tabular-nums;
+}
+.night .n-label {
+  margin: 0;
+  font: 10px/1.4 var(--font-data);
+  letter-spacing: 0.14em;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+.night input[type='checkbox'] {
+  accent-color: var(--signal);
+}
+
+/* 面板：data-corner 画出 B 方向的黄色角标 ----------------------------- */
+
+.night .n-panel {
+  position: relative;
+  min-width: 0;
+  background: var(--panel-fill);
+  border: 1px solid var(--hairline);
+}
+.night .n-panel.raised {
+  background: var(--panel-raised);
+  border-color: var(--rule);
+}
+.night .n-panel[data-corner]::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  width: 14px;
+  height: 14px;
+  border-top: 2px solid var(--signal);
+  pointer-events: none;
+}
+.night .n-panel[data-corner='tl']::before {
+  left: -1px;
+  border-left: 2px solid var(--signal);
+}
+.night .n-panel[data-corner='tr']::before {
+  right: -1px;
+  border-right: 2px solid var(--signal);
+}
+.night .n-panel-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* 按钮 ----------------------------------------------------------------- */
+
+.night .n-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  white-space: nowrap;
+  transition:
+    background-color var(--motion-fast) var(--ease),
+    border-color var(--motion-fast) var(--ease),
+    color var(--motion-fast) var(--ease);
+}
+.night .n-btn:hover:not(:disabled) {
+  background: var(--elevated);
+  border-color: var(--muted);
+}
+.night .n-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.night .n-btn svg {
+  flex-shrink: 0;
+}
+.night .n-btn.small {
+  height: 30px;
+  padding: 0 10px;
+}
+.night .n-btn.icon {
+  width: 36px;
+  padding: 0;
+}
+.night .n-btn.small.icon {
+  width: 30px;
+}
+.night .n-btn[aria-pressed='true'] {
+  border-color: var(--ink);
+  background: var(--elevated);
+}
+/* 主操作：黄色实心，右上切角。每屏只放一个。 */
+.night .n-btn.primary {
+  padding: 0 18px;
+  border: 0;
+  border-radius: 0;
+  background: var(--signal);
+  color: var(--on-signal);
+  font-weight: 700;
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%);
+}
+.night .n-btn.primary:hover:not(:disabled) {
+  background: var(--signal-hover);
+}
+/* 面板内的确认类操作：浅色实心。 */
+.night .n-btn.light {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--canvas);
+  font-weight: 600;
+}
+.night .n-btn.light:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: #ffffff;
+}
+.night .n-btn.caution {
+  border-color: var(--caution);
+  color: var(--caution);
+}
+.night .n-btn.caution:hover:not(:disabled) {
+  border-color: var(--caution);
+  background: var(--caution-wash);
+}
+.night .n-btn.quiet {
+  border-color: transparent;
+  color: var(--muted);
+}
+.night .n-btn.quiet:hover:not(:disabled) {
+  border-color: transparent;
+  color: var(--ink);
+}
+/* 行内文字按钮：表格底栏等处的次要操作。 */
+.night .n-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font-size: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--rule);
+  text-underline-offset: 3px;
+}
+.night .n-link:hover:not(:disabled) {
+  color: var(--signal);
+  text-decoration-color: currentColor;
+}
+.night .n-link:disabled {
+  color: var(--faint);
+  text-decoration: none;
+}
+
+/* 输入 ----------------------------------------------------------------- */
+
+.night .n-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  font-size: 12px;
+}
+.night .n-field:focus-within {
+  border-color: var(--ink);
+}
+.night .n-field svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.night .n-field input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+}
+.night .n-field input::placeholder {
+  color: var(--faint);
+}
+.night .n-select,
+.night .n-input {
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--rule);
+  border-radius: 0;
+  background-color: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+}
+.night .n-select {
+  padding-right: 28px;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%23a1a99a' stroke-width='1.5'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+}
+.night .n-select:hover,
+.night .n-input:hover {
+  border-color: var(--muted);
+}
+.night .n-select:focus-visible,
+.night .n-input:focus-visible,
+.night .n-field:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* 筛选胶囊与分段切换 ---------------------------------------------------- */
+
+.night .n-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 240px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--rule);
+  border-radius: 16px;
+  background: transparent;
+  font-size: 12px;
+}
+.night .n-chip > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.night .n-chip .n-num {
+  font-size: 11px;
+  color: var(--muted);
+}
+.night .n-chip:hover {
+  border-color: var(--muted);
+}
+.night .n-chip[aria-pressed='true'] {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--canvas);
+  font-weight: 600;
+}
+.night .n-chip[aria-pressed='true'] .n-num {
+  color: inherit;
+}
+.night .n-chip:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.night .n-seg {
+  display: inline-flex;
+  flex-shrink: 0;
+  border: 1px solid var(--rule);
+  border-radius: 18px;
+  overflow: hidden;
+}
+.night .n-seg > button {
+  height: 34px;
+  padding: 0 14px;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.night .n-seg > button:hover {
+  background: var(--elevated);
+}
+.night .n-seg > button[aria-pressed='true'] {
+  background: var(--ink);
+  color: var(--canvas);
+  font-weight: 600;
+}
+.night .n-seg > button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+/* 页签：当前项下划黄线 --------------------------------------------------- */
+
+.night .n-tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--hairline);
+}
+.night .n-tabs > * {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  margin: 0 0 -1px;
+  padding: 0 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  text-decoration: none;
+}
+.night .n-tabs > :hover {
+  color: var(--ink);
+}
+.night .n-tabs > :is([aria-selected='true'], [aria-current='page']) {
+  border-bottom-color: var(--signal);
+  color: var(--ink);
+  font-weight: 600;
+}
+.night .n-tabs > :focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+/* 标签与提示 ----------------------------------------------------------- */
+
+.night .n-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--rule);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.night .n-tag.caution {
+  border-color: var(--caution-line);
+  color: var(--caution);
+}
+.night .n-tag.positive {
+  border-color: var(--positive-line);
+  color: var(--positive);
+}
+
+.night .n-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.night .n-note > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.night .n-note.caution {
+  border-color: var(--caution-line);
+  background: var(--caution-wash);
+  color: var(--caution);
+}
+.night .n-note.negative {
+  border-color: var(--negative-line);
+  background: var(--negative-wash);
+  color: var(--negative);
+}
+.night .n-note.positive {
+  border-color: var(--positive-line);
+  background: var(--positive-wash);
+  color: var(--positive);
+}
+.night .n-note > button {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+
+/* 表格 ----------------------------------------------------------------- */
+
+.night .n-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.night .n-table thead th {
+  padding: 10px;
+  border-bottom: 1px solid var(--rule);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+.night .n-table :is(td, tbody th) {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--hairline);
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+  vertical-align: middle;
+}
+.night .n-table tbody:last-child tr:last-child > * {
+  border-bottom: 0;
+}
+.night .n-table .end {
+  text-align: right;
+}
+.night .n-table tbody tr:hover > * {
+  background: #e8ebe106;
+}
+.night .n-table tr.selected > * {
+  background: var(--signal-wash);
+}
+
+.night .n-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 48px 16px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+.night .n-empty h2,
+.night .n-empty h3 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 15px;
+}
