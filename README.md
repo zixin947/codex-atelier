@@ -140,6 +140,19 @@ pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
+也可以注册全局命令 `atelier`，之后在任意目录管理开发实例：
+
+```sh
+ln -sf "$PWD/scripts/atelier" ~/.local/bin/atelier   # ~/.local/bin 需在 PATH 中
+atelier start     # 后台启动，窗口出现后返回
+atelier status    # 窗口、前端 1420、路由引擎是否在运行
+atelier logs      # 持续输出日志，Ctrl+C 只停止查看
+atelier restart
+atelier stop
+```
+
+`atelier start` 会切到 nvm 默认 Node 并检查 `engines` 下限，锁文件变动时安装依赖，路由引擎缺失或 `vendor/magpie` 有更新时重新编译，然后在独立进程组里后台运行 `tauri dev`，日志写入 `.atelier/atelier.log`。已有实例、正式版 Codex Atelier 正在运行或 1420 端口被占用时直接报错退出。额外参数原样传给 `tauri dev`。`atelier stop` 向该进程组发送与 Ctrl+C 相同的中断信号并等待退出，35 秒内未退出就报告剩余进程，不强制结束。
+
 只想预览前端，可运行 `pnpm dev`，然后访问 `http://127.0.0.1:1420`。浏览器预览与桌面验证是两项独立的检查。
 
 ### 构建
