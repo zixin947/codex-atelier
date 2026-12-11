@@ -134,16 +134,13 @@ describe('startup preference and once-per-page policy', () => {
     expect(plate()).toBeNull()
     expect(localStorage.getItem('atelier.appearance.startupAnimation')).toBe('0')
   })
-  it('never shows for the millennium theme or reduced motion', async () => {
+  it('never shows with reduced motion', async () => {
     vi.resetModules()
-    localStorage.setItem('atelier.appearance.theme', 'millennium')
     const startup = await import('../src/app/startup')
-    startup.startStartupAnimation()
     dispose = startup.stopStartupAnimation
-    expect(plate()).toBeNull()
-    const { setTheme } = await import('../src/app/theme')
-    setTheme('endfield')
     Object.defineProperty(media, 'matches', { value: true })
+    startup.startStartupAnimation()
+    expect(plate()).toBeNull()
     startup.previewStartupAnimation()
     expect(plate()).toBeNull()
   })

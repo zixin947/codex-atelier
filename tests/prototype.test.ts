@@ -114,7 +114,7 @@ describe('prototype interactions', () => {
     await appRouter.push('/accounts')
     const wrapper = mount(App, { global: { plugins: [appRouter] } })
     await settle()
-    const labels = wrapper.findAll('nav[aria-label="主导航"] a .nav-label').map((a) => a.text())
+    const labels = wrapper.findAll('nav[aria-label="主导航"] a .rail-label').map((a) => a.text())
     expect(labels).toHaveLength(11)
     for (const removed of ['扩展管理', '诊断与回滚', '人设与陪伴'])
       expect(labels).not.toContain(removed)

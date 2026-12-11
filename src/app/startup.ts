@@ -1,5 +1,4 @@
-import { readonly, ref, watch } from 'vue'
-import { theme } from './theme'
+import { readonly, ref } from 'vue'
 import { mountEndfieldLoader } from '../shared/startup/endfield-loader'
 
 const key = 'atelier.appearance.startupAnimation'
@@ -36,7 +35,6 @@ export function setStartupAnimationEnabled(value: boolean): boolean {
 function play() {
   if (
     active.value ||
-    theme.value !== 'endfield' ||
     document.hidden ||
     window.matchMedia('(prefers-reduced-motion: reduce)').matches
   )
@@ -58,11 +56,4 @@ export function startStartupAnimation() {
 export function previewStartupAnimation() {
   play()
 }
-const stopWatching = watch(theme, (value) => {
-  if (value !== 'endfield') stopStartupAnimation()
-})
-if (import.meta.hot)
-  import.meta.hot.dispose(() => {
-    stopStartupAnimation()
-    stopWatching()
-  })
+if (import.meta.hot) import.meta.hot.dispose(() => stopStartupAnimation())

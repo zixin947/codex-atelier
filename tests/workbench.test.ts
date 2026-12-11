@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import Workbench from '../src/features/workbench/Workbench.vue'
 import bootstrap from '../src/features/workbench/native-usage.js?raw'
 
@@ -12,8 +13,21 @@ vi.mock('../src/services/gateway', () => ({
 }))
 
 it('opens the original Usage page at the selected workbench directory', async () => {
-  const wrapper = mount(Workbench, { props: { tab: 'context' } })
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/:pathMatch(.*)*', component: { template: '<p />' } }],
+  })
+  const wrapper = mount(Workbench, { props: { tab: 'context' }, global: { plugins: [router] } })
   await flushPromises()
+  // 四个目录改成页内页签，当前目录带 aria-current。
+  const tabs = wrapper.findAll('nav[aria-label="ChatGPT 用量目录"] a')
+  expect(tabs.map((tab) => tab.text())).toEqual(['概览', '请求', '会话', '上下文'])
+  expect(tabs.map((tab) => tab.attributes('aria-current'))).toEqual([
+    undefined,
+    undefined,
+    undefined,
+    'page',
+  ])
   const first = new URL(wrapper.get('iframe').attributes('src'))
   expect(first.searchParams.get('view')).toBe('usage')
   expect(first.searchParams.get('tab')).toBe('context')

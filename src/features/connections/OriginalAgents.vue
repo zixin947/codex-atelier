@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { invoke, isTauri } from '@tauri-apps/api/core'
-import { theme } from '../../app/theme'
 
 /* 本组件只负责「进入即加载」：挂载后直接读取本机管理服务地址，读不到才启动它。
    没有「打开」按钮，也没有自动重试——失败一次就如实报告，由用户点「重试」再来，
@@ -41,7 +40,7 @@ async function loadAddress() {
     address.searchParams.set('atelierUsage', 'chatgpt')
     address.searchParams.set('tab', props.usageTab || 'usage')
   }
-  if (theme.value !== 'millennium') address.searchParams.set('atelierStyle', 'endfield')
+  address.searchParams.set('atelierStyle', 'endfield')
   if (!alive) return
   url.value = address.toString()
 }

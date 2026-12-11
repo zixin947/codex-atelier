@@ -1,13 +1,11 @@
 import { readonly, ref } from 'vue'
 
-export type ThemeId = 'endfield' | 'millennium'
 export interface BackgroundOptions {
   enabled: boolean
   animated: boolean
   trail: boolean
   watermark: boolean
 }
-const key = 'atelier.appearance.theme'
 const backgroundKey = 'atelier.appearance.endfieldBackground'
 const defaults: BackgroundOptions = { enabled: true, animated: true, trail: true, watermark: true }
 function savedBackground(): BackgroundOptions {
@@ -38,26 +36,8 @@ export function updateBackground(patch: Partial<BackgroundOptions>): boolean {
     return false
   }
 }
-function savedTheme(): ThemeId {
-  try {
-    const value = localStorage.getItem(key)
-    return value === 'millennium' ? value : 'endfield'
-  } catch {
-    return 'endfield'
-  }
-}
-const activeTheme = ref<ThemeId>(savedTheme())
-export const theme = readonly(activeTheme)
+/* 只保留终末地一套外观。旧样式表仍按 [data-theme='endfield'] 选择，所以根节点继续带这个属性；
+   早先保存的皮肤偏好（含千禧机壳）一律忽略。 */
 export function initializeTheme() {
-  document.documentElement.dataset.theme = activeTheme.value
-}
-export function setTheme(value: ThemeId): boolean {
-  activeTheme.value = value
-  initializeTheme()
-  try {
-    localStorage.setItem(key, value)
-    return true
-  } catch {
-    return false
-  }
+  document.documentElement.dataset.theme = 'endfield'
 }

@@ -1,0 +1,47 @@
+/* 夜航舱室（重构 B 方向）的深色语义令牌。
+   按容器生效：外壳和已迁移的页面挂 .night，未迁移的旧页面继续使用 :root 的浅色令牌。
+   全部页面迁移完成后，再把这组值提升到 :root，删除浅色值。
+   名称与 semantic.css 一一对应，组件只引用语义名，不写死颜色。 */
+
+.night {
+  color-scheme: dark;
+
+  --canvas: #0e110e;
+  --surface: #161a16;
+  --elevated: #1e231e;
+  --inset: #121512;
+
+  --ink: #e8ebe1;
+  --muted: #a1a99a;
+  --faint: #7e877a;
+
+  --hairline: #2b322b;
+  --rule: #46504a;
+  --control-line: #46504a;
+  --focus: #fffa00;
+
+  --signal: #fffa00;
+  --signal-hover: #f2ec00;
+  --signal-wash: #fffa001a;
+  --on-signal: #0e110e;
+  --accent-text: #fffa00;
+
+  --positive: #5fc08e;
+  --positive-wash: #5fc08e1a;
+  --caution: #e8b04b;
+  --caution-wash: #e8b04b1a;
+  --negative: #ff7a6e;
+  --negative-wash: #ff7a6e1a;
+  --unknown: #a1a99a;
+
+  --screen: #0b0d0b;
+  --on-screen: #e8ebe1;
+  --screen-muted: #a1a99a;
+  --screen-line: #2b322b;
+  --track: #2b322b;
+
+  --shadow-overlay: 0 18px 48px #000000a8;
+  --scrim: #000000a8;
+
+  color: var(--ink);
+}
