@@ -151,7 +151,7 @@ atelier restart
 atelier stop
 ```
 
-`atelier start` 会切到 nvm 默认 Node 并检查 `engines` 下限，锁文件变动时安装依赖，路由引擎缺失或 `vendor/magpie` 有更新时重新编译，然后在独立进程组里后台运行 `tauri dev`，日志写入 `.atelier/atelier.log`。已有实例、正式版 Codex Atelier 正在运行或 1420 端口被占用时直接报错退出。额外参数原样传给 `tauri dev`。`atelier stop` 向该进程组发送与 Ctrl+C 相同的中断信号并等待退出，35 秒内未退出就报告剩余进程，不强制结束。
+`atelier start` 会切到 nvm 默认 Node 并检查 `engines` 下限，锁文件变动时安装依赖，路由引擎缺失或 `vendor/magpie` 有更新时重新编译，然后在独立进程组里后台运行 `tauri dev`，日志写入 `.atelier/atelier.log`。已有开发实例或 1420 端口被占用时直接报错退出；正式版 Codex Atelier 正在运行时先让它正常退出，两者同时运行会争用路由锁。额外参数原样传给 `tauri dev`。`atelier stop` 向开发实例的进程组发送与 Ctrl+C 相同的中断信号，并让正在运行的正式版正常退出（AppleScript 先确认应用在运行才发 quit）；35 秒（正式版 30 秒）内未退出就报告，不强制结束。`atelier status` 同时列出开发实例与正式版。
 
 只想预览前端，可运行 `pnpm dev`，然后访问 `http://127.0.0.1:1420`。浏览器预览与桌面验证是两项独立的检查。
 

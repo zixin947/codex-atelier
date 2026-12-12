@@ -19,9 +19,10 @@ usage() {
 用法：atelier <命令>
 
   start [参数]     后台启动桌面端（前端热更新 + Rust 后端），等窗口出现后返回；参数原样传给 tauri dev
-  stop            退出窗口并停止前端服务与路由引擎
+                  正式版 Codex Atelier 在运行时先让它正常退出
+  stop            停止开发实例（窗口、前端服务、路由引擎），并让正在运行的正式版正常退出
   restart [参数]   stop 后再 start
-  status          查看是否在运行
+  status          查看开发实例与正式版是否在运行
   logs [-n 行数]   持续输出日志，Ctrl+C 只停止查看
   help            显示本说明
 
@@ -68,6 +69,41 @@ group() {
   [ -n "$pid" ] && ps -o pgid= -p "$pid" | tr -d ' '
 }
 
+# 开发实例以外的 Codex Atelier 进程（正式版 .app 等）；$1 为开发实例的进程组，可为空。
+others() {
+  local pid
+  for pid in $(pgrep -x codex-atelier); do
+    [ -n "$1" ] && [ "$(ps -o pgid= -p "$pid" | tr -d ' ')" = "$1" ] && continue
+    echo "$pid"
+  done
+}
+
+# 进程所属的 .app 路径；不是从 .app 启动的则输出空。
+bundle_of() {
+  local exe
+  exe="$(ps -o comm= -p "$1")"
+  case "$exe" in
+    *.app/Contents/MacOS/*) echo "${exe%%.app/Contents/MacOS/*}.app" ;;
+  esac
+}
+
+pid_gone() { ! kill -0 "$1" 2>/dev/null; }
+
+# 让正式版正常退出：AppleScript 先确认应用在运行再发 quit（不会把未运行的应用拉起来），
+# 然后轮询等它退出；不退出就报告，不强制结束。
+quit_other() {
+  local pid="$1" bundle id
+  bundle="$(bundle_of "$pid")"
+  [ -n "$bundle" ] ||
+    die "另一个 Codex Atelier（pid ${pid}，$(ps -o comm= -p "$pid")）不是从 .app 启动的，请手动退出它。"
+  id="$(defaults read "$bundle/Contents/Info" CFBundleIdentifier 2>/dev/null)"
+  [ -n "$id" ] || die "读不到 ${bundle} 的 bundle id，请手动退出它。"
+  say "退出正在运行的正式版 Codex Atelier（pid ${pid}）"
+  osascript -e "if application id \"$id\" is running then tell application id \"$id\" to quit" >/dev/null 2>&1
+  wait_for 30 pid_gone "$pid" ||
+    die "正式版（pid ${pid}）30 秒内没有退出，未强制结束；请手动退出后重试。"
+}
+
 # 等待条件成立，最多 $1 秒；成立返回 0。
 wait_for() {
   local limit="$1" i=0
@@ -86,13 +122,13 @@ group_gone() { ! pgrep -g "$1" >/dev/null; }
 start() {
   local running
   running="$(group)"
-  [ -n "$running" ] && die "Atelier 已在运行（进程组 $running）；需要重启请用 atelier restart。"
+  [ -n "$running" ] && die "Atelier 已在运行（进程组 ${running}）；需要重启请用 atelier restart。"
 
-  # 正式版与开发版同时运行会争用路由锁，桌面 HUD 也会重复。
-  local other
-  other="$(pgrep -x codex-atelier | head -1)"
-  [ -n "$other" ] &&
-    die "另一个 Codex Atelier 正在运行（pid $other，$(ps -o command= -p "$other" | cut -c1-120)），请先退出它。"
+  # 正式版与开发版同时运行会争用路由锁，桌面 HUD 也会重复，先让正式版退出。
+  local pid
+  for pid in $(others ""); do
+    quit_other "$pid"
+  done
   if lsof -nP -iTCP:1420 -sTCP:LISTEN >/dev/null 2>&1; then
     die "1420 端口已被占用（$(lsof -nP -iTCP:1420 -sTCP:LISTEN | awk 'NR==2 {print $1 " pid " $2}')）。"
   fi
@@ -154,37 +190,44 @@ start() {
 }
 
 stop() {
-  local pgid
+  local pgid pid stopped=""
   pgid="$(group)"
-  if [ -z "$pgid" ]; then
-    rm -f "$PIDFILE"
-    say "Atelier 没有在运行。"
-    return 0
+  if [ -n "$pgid" ]; then
+    # 按组发送 Ctrl+C，与前台运行时按 Ctrl+C 一致。开发版进程不带 bundle id，
+    # 不能用 AppleScript 按 bundle id 退出，那样找到的是正式版。
+    kill -INT -- "-$pgid" 2>/dev/null
+    if ! wait_for 35 group_gone "$pgid"; then
+      ps -o pid=,command= -g "$pgid" >&2
+      die "以上进程 35 秒内没有退出，未强制结束；可稍后重试 atelier stop。"
+    fi
+    ok "开发实例已停止。"
+    stopped=1
   fi
-
-  # 按组发送 Ctrl+C，与前台运行时按 Ctrl+C 一致。不用 AppleScript 按 bundle id 退出：
-  # 开发版进程不带 bundle id，那样会找到已安装的正式版，甚至把它拉起来。
-  kill -INT -- "-$pgid" 2>/dev/null
-  if wait_for 35 group_gone "$pgid"; then
-    rm -f "$PIDFILE"
-    ok "已停止。"
-    return 0
-  fi
-  ps -o pid=,command= -g "$pgid" | cut -c1-160 >&2
-  die "以上进程 35 秒内没有退出，未强制结束；可稍后重试 atelier stop。"
+  rm -f "$PIDFILE"
+  for pid in $(others ""); do
+    quit_other "$pid"
+    ok "正式版已退出。"
+    stopped=1
+  done
+  [ -n "$stopped" ] || say "Atelier 没有在运行。"
+  return 0
 }
 
 status() {
-  local pgid
+  local pgid pid where
   pgid="$(group)"
+  for pid in $(others "$pgid"); do
+    where="$(bundle_of "$pid")"
+    echo "正式版运行中 · pid ${pid} · ${where:-$(ps -o comm= -p "$pid")}"
+  done
   if [ -z "$pgid" ]; then
-    echo "未运行"
+    echo "开发实例未运行"
     return 3
   fi
   local app router
   app="$(app_pid "$pgid")"
   router="$(pgrep -g "$pgid" -f binaries/atelier-router | head -1)"
-  echo "运行中 · 进程组 $pgid"
+  echo "开发实例运行中 · 进程组 ${pgid}"
   echo "  窗口      ${app:-未出现（可能仍在编译）}"
   echo "  前端      $(lsof -nP -iTCP:1420 -sTCP:LISTEN >/dev/null 2>&1 && echo http://127.0.0.1:1420 || echo 未监听)"
   echo "  路由引擎  ${router:-未启动}"
