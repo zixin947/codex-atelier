@@ -494,6 +494,17 @@ fn response_adapter_uses_actual_history_count_and_private_ticket_backup() {
         ],
     );
     f.insert("a", "openai", "sessions/a.jsonl", "x");
+    // C:2686-3016 affected branch.
+    let check = adapter::inspect(&f.ctx)
+        .into_iter()
+        .find(|i| i.id == "thread_response_item_ids")
+        .unwrap();
+    assert_eq!(
+        (check.status.as_str(), check.label.as_str()),
+        ("error", "1 条线程包含 1 个旧版调用项 ID")
+    );
+    assert!(check.detail.ends_with("示例：a"));
+    assert!(check.fixable);
     let p = adapter::prepare_with_backup(&f.ctx, "thread_response_item_ids", &f.backup()).unwrap();
     let result = adapter::apply(&f.ctx, &p).unwrap();
     assert!(result.success);
@@ -595,6 +606,9 @@ fn router_off_legacy_adapter_uses_real_cleanup_and_keeps_relative_db_path() {
         .find(|i| i.id == "legacy_migrated_threads")
         .unwrap();
     assert_eq!(check.status, "error");
+    // @0x100391470 / C:1782-1840 route-off text.
+    assert_eq!(check.label, "1 条线程被旧版迁移标记，可能无法正常显示");
+    assert!(check.detail.starts_with("旧版工具或第三方工具将这些线程的 provider 改为了内部路由标识"));
     assert!(check.fixable);
     let plan =
         adapter::prepare_with_backup(&f.ctx, "legacy_migrated_threads", &f.backup()).unwrap();

@@ -107,6 +107,11 @@ fn absolute(ctx: &Context, p: &str) -> PathBuf {
         ctx.home.join(p)
     }
 }
+/// run_diagnostics_with_mode 共享的有效 provider 集合（C:640-745 构建，传给
+/// check_db_orphan_providers 与 relay-state-cache 检查）。不记录依赖指纹。
+pub(super) fn diagnostic_valid_provider_ids(ctx: &Context) -> Result<BTreeSet<String>> {
+    valid_ids(ctx, &mut BTreeMap::new())
+}
 fn valid_ids(
     ctx: &Context,
     deps: &mut BTreeMap<PathBuf, Option<Stamp>>,

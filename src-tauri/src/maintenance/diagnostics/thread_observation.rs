@@ -99,12 +99,7 @@ fn native_off_observation(
 ) -> DiagnosticItem {
     const ID: &str = "native_off_invalid_openai_thread_models";
     if router_enabled {
-        return item(
-            ID,
-            "ok",
-            "NativeOff 官方线程模型检查（路由启用中，跳过）",
-            "路由启用时不执行NativeOff模型检查。".into(),
-        );
+        return item(ID, "ok", "NativeOff 官方线程模型检查（路由启用中，跳过）", String::new());
     }
     let models = match models {
         Ok(models) => models,
@@ -131,6 +126,8 @@ fn native_off_observation(
             "线程数据库缺少model列，不能确认中转模型残留；未标为健康。".into(),
         );
     }
+    // run_diagnostics_with_mode C:2040-2610: residue is reported as ok with a count label,
+    // because closing the router never rewrites past conversations.
     let invalid = rows
         .iter()
         .filter(|row| {
@@ -145,10 +142,88 @@ fn native_off_observation(
                             || models.contains(m))
                 })
         })
-        .count();
-    item(ID, if invalid == 0 { "ok" } else { "warning" },
-        if invalid == 0 { "NativeOff 官方线程模型正常" } else { "NativeOff 官方线程模型检查" },
-        format!("已检查 {} 条活跃主线程；{} 条旧对话保留了中转模型选择。按原版规则检测中转残留，不将当前官方目录中未列出的历史模型判为损坏；空模型沿用原版不判异常。仅观察，不修改模型或provider。", rows.len(), invalid))
+        .map(|row| row.id.as_str())
+        .collect::<Vec<_>>();
+    if invalid.is_empty() {
+        return item(ID, "ok", "NativeOff 官方线程模型正常", String::new());
+    }
+    item(
+        ID,
+        "ok",
+        &format!("{} 条旧对话保留了中转模型选择", invalid.len()),
+        format!(
+            "关闭路由只撤除中转注入，不改过去的对话和模型设置。需要继续这些对话时，请在 ChatGPT 中选择模型。示例：{}",
+            invalid.iter().take(5).copied().collect::<Vec<_>>().join("、")
+        ),
+    )
+}
+/// run_diagnostics_with_mode C:1586-1780 (inspect_thread_history_integrity consumer).
+/// Missing rollout files and rows without a rollout path are handed to
+/// thread_missing_rollouts, which reports both. Red-line adaptation: the original reports
+/// partial coverage as ok; here the same label carries warning, because the unchecked
+/// remainder is reported nowhere else. A truncated thread window counts as partial.
+fn history_item(h: &history::HistoryInspection) -> DiagnosticItem {
+    const ID: &str = "thread_history_integrity";
+    let unreadable = h.errors.len();
+    let missing = h.missing_rollouts + h.missing_paths;
+    if h.structural_errors == 0 && h.missing_base_refs == 0 && unreadable == 0 {
+        if h.partial > 0 || h.selected < h.total {
+            return item(
+                ID,
+                "warning",
+                &format!(
+                    "已检查部分未发现结构异常（完整 {} 条，部分检查 {} 条）",
+                    h.complete, h.partial
+                ),
+                format!(
+                    "本轮检查 {}/{} 条活跃主线程；结论仅对已检查部分成立。",
+                    h.selected, h.total
+                ),
+            );
+        }
+        return item(ID, "ok", "线程历史结构自洽", String::new());
+    }
+    let mut parts = vec![];
+    if h.structural_errors > 0 {
+        parts.push(format!("{} 条记录结构异常", h.structural_errors));
+    }
+    if h.missing_base_refs > 0 {
+        parts.push(format!("{} 条历史继承引用指向已不存在的 rollout", h.missing_base_refs));
+    }
+    if unreadable > 0 {
+        parts.push(format!("{unreadable} 条无法读取"));
+    }
+    let mut notes = vec![];
+    if h.partial > 0 {
+        notes.push(format!(
+            "本轮完整检查 {} 条，另有 {} 条仅部分检查（结论仅对已检查部分成立）",
+            h.complete, h.partial
+        ));
+    }
+    if missing > 0 {
+        notes.push(format!(
+            "另有 {missing} 条历史文件缺失，已交由「线程缺历史文件」单独报告"
+        ));
+    }
+    let examples = if h.examples.is_empty() {
+        "无示例".to_string()
+    } else {
+        h.examples.join("；")
+    };
+    let suffix = if notes.is_empty() {
+        String::new()
+    } else {
+        format!("；{}", notes.join("；"))
+    };
+    item(
+        ID,
+        "error",
+        "线程历史结构存在异常",
+        format!(
+            "{}。这些线程可能无法正常分页打开；旧版工具不会自动改写历史，请从备份恢复。示例：{examples}{suffix}",
+            parts.join("；")
+        ),
+    )
 }
 pub(super) fn inspect(ctx: &Context) -> Vec<DiagnosticItem> {
     inspect_mode(ctx, HistoryLimits::default(), core::observation::full_active())
@@ -165,7 +240,7 @@ fn inspect_mode(ctx: &Context, limits: HistoryLimits, full: bool) -> Vec<Diagnos
                 item(
                     "thread_history_integrity",
                     "warning",
-                    "线程历史结构检查不完整",
+                    "无法完整检查线程历史结构",
                     "无法建立完整的私有线程索引快照，历史覆盖度未知；未标为健康。".into(),
                 ),
                 item(
@@ -179,7 +254,7 @@ fn inspect_mode(ctx: &Context, limits: HistoryLimits, full: bool) -> Vec<Diagnos
     };
     let h = if full { match history::inspect_thread_history_full(&rows) {
         Ok(h) => h,
-        Err(error) => return vec![item("thread_history_integrity", "warning", "线程历史结构检查不完整", error)],
+        Err(error) => return vec![item("thread_history_integrity", "warning", "无法完整检查线程历史结构", error)],
     }} else { history::inspect_thread_history(
         &rows,
         &[
@@ -188,26 +263,7 @@ fn inspect_mode(ctx: &Context, limits: HistoryLimits, full: bool) -> Vec<Diagnos
         ],
         limits,
     ) };
-    let status = if h.structural_errors > 0 || h.missing_base_refs > 0 {
-        "error"
-    } else if !h.coverage_complete() {
-        "warning"
-    } else {
-        "ok"
-    };
-    // 原版两种 label：自洽 / 存在异常。此前写死「自洽」导致 error 与文案矛盾。
-    let history_label = if h.structural_errors > 0 || h.missing_base_refs > 0 {
-        "线程历史结构存在异常"
-    } else if !h.coverage_complete() {
-        "线程历史结构检查不完整"
-    } else {
-        "线程历史结构自洽"
-    };
-    let mut history = item("thread_history_integrity", status, history_label,
-        format!("活跃主线程 {}；窗口 {}；已扫描 {}；完整 {}；部分 {}；无路径 {}；历史缺失 {}；JSON/UTF8/ordinal/base结构异常 {}；继承引用缺失 {}；超长行 {}；读取错误 {}；已读解压字节 {}。仅检查以换行结束的记录；继承引用按sessions/archived_sessions深度小于7的rollout文件名UUID索引核对，非内容身份验证；目录不可读会被原版索引忽略。只有备份能逐字节证明的历史损坏才提供恢复。",
-            h.total, h.selected, h.scanned, h.complete, h.partial, h.missing_paths, h.missing_rollouts,
-            h.structural_errors, h.missing_base_refs, h.oversized_lines, h.errors.len(), h.bytes_read));
-    history.detail.push_str(&format!(" 扫描资源限制 {} 项。", h.limits.len()));
+    let mut history = history_item(&h);
     let rollout_paths = rows.iter().filter_map(|row| row.rollout_path.as_ref())
         .map(|p| { let p = PathBuf::from(p); if p.is_absolute() { p } else { ctx.home.join(p) } }).collect::<Vec<_>>();
     super::history_recovery_workflow::annotate(&mut history, &ctx.home, &rollout_paths);
@@ -288,7 +344,7 @@ mod tests {
         let items = inspect(&context(temp.path()));
         assert_eq!(items[0].status, "ok");
         assert_eq!(items[1].status, "ok");
-        assert!(items[1].detail.contains("0 条旧对话"));
+        assert_eq!(items[1].label, "NativeOff 官方线程模型正常");
         assert!(items.iter().all(|i| !i.fixable));
         assert_eq!(std::fs::read(&db).unwrap(), before);
         assert!(!temp.path().join("state_5.sqlite-wal").exists());
@@ -316,7 +372,8 @@ mod tests {
             },
         );
         assert_eq!(result[0].status, "warning");
-        assert!(result[0].detail.contains("窗口 1"));
+        assert!(result[0].label.starts_with("已检查部分未发现结构异常"));
+        assert!(result[0].detail.contains("1/2"));
     }
     #[test]
     fn snapshot_error_is_unknown_not_zero_healthy() {
@@ -342,7 +399,8 @@ mod tests {
         ];
         let items = inspect(&context(temp.path()));
         assert_eq!(items[0].status, "error");
-        assert!(items[0].detail.contains("活跃主线程 1"));
+        assert_eq!(items[0].label, "线程历史结构存在异常");
+        assert!(items[0].detail.starts_with("1 条记录结构异常。"));
         assert_eq!(std::fs::read(&db).unwrap(), before[0]);
         assert_eq!(std::fs::read(&wal).unwrap(), before[1]);
         assert_eq!(std::fs::read(&shm).unwrap(), before[2]);
@@ -355,9 +413,10 @@ mod tests {
             "INSERT INTO threads VALUES('missing','missing.jsonl','openai','','m',NULL,0);",
         )
         .unwrap();
+        // Missing files belong to thread_missing_rollouts (C:1586-1780 hand-off).
         let result = inspect(&context(temp.path()));
-        assert_eq!(result[0].status, "warning");
-        assert!(result[0].detail.contains("历史缺失 1"));
+        assert_eq!(result[0].status, "ok");
+        assert_eq!(result[0].label, "线程历史结构自洽");
         std::fs::write(
             temp.path().join("missing.jsonl"),
             b"private secret invalid JSON\n",
@@ -391,9 +450,11 @@ mod tests {
             .unwrap();
             let found = rows(&context(temp.path())).unwrap();
             let result = native_off_observation(&found, false, Ok(["p::model".into()].into()));
+            // C:2040-2610: residue is ok with a count label, never a repair.
+            assert_eq!(result.status, "ok", "{provider}/{model}");
             assert_eq!(
-                result.status,
-                if *invalid { "warning" } else { "ok" },
+                result.label,
+                if *invalid { "1 条旧对话保留了中转模型选择" } else { "NativeOff 官方线程模型正常" },
                 "{provider}/{model}"
             );
             assert!(!result.fixable);

@@ -116,8 +116,10 @@ fn native_and_atelier_residual_files_are_checked_against_their_actual_owners() {
     f.intent(TransitionTarget::NativeOff);
     let kind = super::super::residual_cleanup::Kind::Cache;
     let [native, atelier] = kind.paths(&f.ctx);
-    fs::write(&native, b"native live").unwrap();
-    fs::write(&atelier, b"atelier off").unwrap();
+    // Both copies reference a deleted provider; only the copy whose owner is off may go.
+    let stale: &[u8] = br#"{"entries":[{"model":"aimami_relay_deleted"}]}"#;
+    fs::write(&native, stale).unwrap();
+    fs::write(&atelier, stale).unwrap();
     let plan = super::super::repair::preview(&f.ctx, kind.id()).unwrap();
     assert_eq!(
         plan.file_changes()
@@ -127,7 +129,7 @@ fn native_and_atelier_residual_files_are_checked_against_their_actual_owners() {
         vec![atelier.as_path()]
     );
     super::super::repair::apply(&f.ctx, plan).unwrap();
-    assert_eq!(fs::read(native).unwrap(), b"native live");
+    assert_eq!(fs::read(native).unwrap(), stale);
     assert!(!atelier.exists());
 }
 #[test]

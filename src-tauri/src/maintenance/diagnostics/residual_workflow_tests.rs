@@ -2,6 +2,14 @@
 use super::*;
 use std::fs;
 
+/// A cache that references a provider absent from every valid source (C:3017-3345).
+const STALE_CACHE: &[u8] = br#"{"entries":[{"model":"aimami_relay_deleted"}]}"#;
+fn content(kind: residual_cleanup::Kind) -> &'static [u8] {
+    match kind {
+        residual_cleanup::Kind::Cache => STALE_CACHE,
+        residual_cleanup::Kind::Manifest => b"residual_manifest",
+    }
+}
 struct Fixture {
     root: PathBuf,
     ctx: Context,
@@ -25,7 +33,7 @@ impl Fixture {
         for kind in residual_cleanup::Kind::ALL {
             for path in kind.paths(&ctx) {
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
-                fs::write(path, kind.id()).unwrap();
+                fs::write(path, content(kind)).unwrap();
             }
         }
         fs::write(
@@ -62,14 +70,14 @@ fn assert_single_item(kind: residual_cleanup::Kind, other: residual_cleanup::Kin
         "preview cannot create backup/lock files"
     );
     for path in kind.paths(&f.ctx) {
-        assert_eq!(fs::read(path).unwrap(), kind.id().as_bytes());
+        assert_eq!(fs::read(path).unwrap(), content(kind));
     }
     let result = repair::apply(&f.ctx, ticket).unwrap();
     for path in kind.paths(&f.ctx) {
         assert!(!path.exists());
     }
     for path in other.paths(&f.ctx) {
-        assert_eq!(fs::read(path).unwrap(), other.id().as_bytes());
+        assert_eq!(fs::read(path).unwrap(), content(other));
     }
     f.assert_legacy_preserved();
     assert_eq!(result.fixed_ids, [kind.id()]);
@@ -77,7 +85,7 @@ fn assert_single_item(kind: residual_cleanup::Kind, other: residual_cleanup::Kin
     for i in 0..2 {
         assert_eq!(
             fs::read(backup.join(format!("{i:04}.bin"))).unwrap(),
-            kind.id().as_bytes()
+            content(kind)
         );
     }
     assert_eq!(
@@ -120,7 +128,7 @@ fn all_cleans_both_residual_kinds_but_never_deletes_legacy_migration_records() {
     f.assert_legacy_preserved();
 }
 #[test]
-fn enabled_router_keeps_manifest_and_cache_and_has_no_cleanup_action() {
+fn enabled_router_keeps_manifest_and_cache_and_offers_no_cleanup_action() {
     for provider in ["aimai1", "atelier"] {
         let f = Fixture::new();
         fs::write(
@@ -156,11 +164,17 @@ fn enabled_router_keeps_manifest_and_cache_and_has_no_cleanup_action() {
         let report = inspect::run(&f.ctx).unwrap();
         for kind in residual_cleanup::Kind::ALL {
             let item = report.items.iter().find(|i| i.id == kind.id()).unwrap();
-            assert_eq!(item.status, "ok");
+            // C:3017-3345: the manifest is normal while routed; the cache check is not gated by
+            // the route, so a stale provider reference still warns, but nothing is deletable.
+            let (status, label) = match kind {
+                residual_cleanup::Kind::Manifest => ("ok", "迁移 manifest 存在（路由启用中，正常）"),
+                residual_cleanup::Kind::Cache => ("warning", "relay-state-cache 引用了已删除的 provider"),
+            };
+            assert_eq!((item.status.as_str(), item.label.as_str()), (status, label));
             assert!(!item.fixable);
             assert!(repair::preview(&f.ctx, kind.id()).is_err());
             for path in kind.paths(&f.ctx) {
-                assert_eq!(fs::read(path).unwrap(), kind.id().as_bytes());
+                assert_eq!(fs::read(path).unwrap(), content(kind));
             }
         }
     }
@@ -184,7 +198,7 @@ fn router_started_after_preview_blocks_deletion_without_creating_backups() {
     .unwrap();
     assert!(repair::apply(&f.ctx, ticket).unwrap_err().contains("路由"));
     for path in residual_cleanup::Kind::Cache.paths(&f.ctx) {
-        assert_eq!(fs::read(path).unwrap(), b"residual_cache");
+        assert_eq!(fs::read(path).unwrap(), STALE_CACHE);
     }
     assert!(!f
         .ctx
@@ -200,7 +214,7 @@ fn externally_updated_residual_is_preserved_and_no_other_target_is_deleted() {
     fs::write(&changed, b"external").unwrap();
     assert!(repair::apply(&f.ctx, ticket).is_err());
     assert_eq!(fs::read(changed).unwrap(), b"external");
-    assert_eq!(fs::read(other).unwrap(), b"residual_cache");
+    assert_eq!(fs::read(other).unwrap(), STALE_CACHE);
     f.assert_legacy_preserved();
 }
 
@@ -219,7 +233,7 @@ fn residual_only_repair_runs_with_a_simulated_open_desktop() {
                     assert!(!path.exists());
                     assert!(result.fixed_ids.iter().any(|fixed| fixed == kind.id()));
                 } else {
-                    assert_eq!(fs::read(path).unwrap(), kind.id().as_bytes());
+                    assert_eq!(fs::read(path).unwrap(), content(kind));
                 }
             }
         }
@@ -287,7 +301,7 @@ fn no_quiet_exception_does_not_bypass_the_router_gate() {
     .unwrap();
     assert!(repair::apply(&f.ctx, ticket).unwrap_err().contains("路由"));
     for path in residual_cleanup::Kind::Cache.paths(&f.ctx) {
-        assert_eq!(fs::read(path).unwrap(), b"residual_cache");
+        assert_eq!(fs::read(path).unwrap(), STALE_CACHE);
     }
 }
 
@@ -323,7 +337,7 @@ fn no_quiet_exception_cannot_write_during_a_transition() {
     assert!(repair::apply(&f.ctx, ticket).unwrap_err().contains("转换"));
     for kind in residual_cleanup::Kind::ALL {
         for path in kind.paths(&f.ctx) {
-            assert_eq!(fs::read(path).unwrap(), kind.id().as_bytes());
+            assert_eq!(fs::read(path).unwrap(), content(kind));
         }
     }
     assert!(!f.ctx.app_root.join("maintenance").exists());

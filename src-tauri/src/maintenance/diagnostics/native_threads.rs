@@ -809,95 +809,150 @@ fn inspect_projected(
                 ))
             }
         }
+        // @0x100391470 legacy_migrated_threads; run_diagnostics_with_mode C:1782-1840.
         "legacy_migrated_threads" => {
+            if copies.is_empty() {
+                return Ok(diagnostic(id, "ok", "旧版线程迁移（数据库不存在，跳过）", String::new(), false));
+            }
             let v = native::inspect_legacy_migrated_threads(&copies, input.route_enabled);
-            Ok(diagnostic(
-                id,
-                if !v.errors.is_empty() {
-                    "warning"
-                } else if !v.ids.is_empty() {
-                    "error"
+            if !v.ids.is_empty() {
+                let detail = if input.route_enabled {
+                    "路由开启中不会把 aimai1 视为残留；若仍检出旧 provider，请先关闭路由再执行修复。"
                 } else {
-                    "ok"
-                },
-                "无旧版线程迁移残留",
-                format!(
-                    "旧版残留活跃主线程 {} 条；读取错误 {} 项。{}",
-                    v.ids.len(),
-                    v.errors.len(),
-                    if input.route_enabled {
-                        "路由启用时保留合法aimai1，旧版残留仅检测。"
-                    } else {
-                        "路由关闭时可清理旧版内部Provider。"
-                    }
-                ),
-                !v.ids.is_empty() && v.errors.is_empty() && !input.route_enabled,
-            ))
+                    "旧版工具或第三方工具将这些线程的 provider 改为了内部路由标识，导致线程在 Codex 中丢失或无法对话。修复后将恢复为官方 provider。"
+                };
+                return Ok(diagnostic(
+                    id,
+                    "error",
+                    &format!("{} 条线程被旧版迁移标记，可能无法正常显示", v.ids.len()),
+                    detail.into(),
+                    !input.route_enabled && v.errors.is_empty(),
+                ));
+            }
+            // 原版打开/查询失败时静默跳过并报「无残留」；红线 4 不允许把读不到当健康。
+            if !v.errors.is_empty() {
+                return Ok(diagnostic(
+                    id,
+                    "warning",
+                    "无法完整读取线程数据库",
+                    v.errors.join("；"),
+                    false,
+                ));
+            }
+            Ok(diagnostic(id, "ok", "无旧版线程迁移残留", String::new(), false))
         }
+        // inspect_thread_response_item_ids; run_diagnostics_with_mode C:2686-3016.
         "thread_response_item_ids" => {
+            if copies.is_empty() {
+                return Ok(diagnostic(id, "ok", "线程调用项 ID 健康（数据库不存在，跳过）", String::new(), false));
+            }
             let rows = core::collect_diagnostic_main_threads(&copies).map_err(err)?;
             let mut paths = BTreeSet::new();
-            let mut count = 0;
-            let mut errors = 0;
+            let (mut checked, mut ids) = (0usize, 0usize);
+            let mut affected = Vec::new();
+            let mut unreadable = Vec::new();
             for row in rows {
                 let Some(path) = row.rollout_path else {
-                    errors += 1;
+                    unreadable.push(row.id);
                     continue;
                 };
                 if !paths.insert(path.clone()) {
                     continue;
                 }
                 match native::count_invalid_response_item_ids(Path::new(&path)) {
-                    Ok(n) => count += n,
-                    Err(_) => errors += 1,
+                    Ok(n) => {
+                        checked += 1;
+                        if n > 0 {
+                            ids += n;
+                            affected.push(row.id);
+                        }
+                    }
+                    Err(_) => unreadable.push(row.id),
                 }
             }
-            let writable = count > 0
-                && errors == 0
-                && native::plan_response_item_id_repair(
-                    &copies,
-                    &ctx.app_root.join("maintenance/thread-repairs"),
-                )
-                .is_ok();
-            let (status, label) = if errors > 0 {
-                ("warning", "无法完整检查线程调用项 ID")
-            } else if count > 0 {
-                ("error", "线程调用项 ID 存在旧版前缀")
+            let examples = |v: &[String]| v.iter().take(5).cloned().collect::<Vec<_>>().join("、");
+            if affected.is_empty() {
+                return Ok(if unreadable.is_empty() {
+                    diagnostic(id, "ok", &format!("线程调用项 ID 健康（已检查 {checked} 个）"), String::new(), false)
+                } else {
+                    diagnostic(
+                        id,
+                        "warning",
+                        &format!("{} 条线程无法检查调用项 ID", unreadable.len()),
+                        format!("这些 rollout 无法完整读取，未做任何修改；示例：{}", examples(&unreadable)),
+                        false,
+                    )
+                });
+            }
+            let suffix = if unreadable.is_empty() {
+                String::new()
             } else {
-                ("ok", if copies.is_empty() { "线程调用项 ID 健康（数据库不存在，跳过）" } else { "线程调用项 ID 健康" })
+                format!("；另有 {} 条线程无法检查，保持原样", unreadable.len())
             };
+            let writable = native::plan_response_item_id_repair(
+                &copies,
+                &ctx.app_root.join("maintenance/thread-repairs"),
+            )
+            .is_ok();
             Ok(diagnostic(
                 id,
-                status,
-                label,
-                format!("可识别的旧版工具项ID {count} 个；无法完整检查的历史 {errors} 项。"),
-                count > 0 && writable,
+                "error",
+                &format!("{} 条线程包含 {ids} 个旧版调用项 ID", affected.len()),
+                format!(
+                    "旧版工具曾为工具搜索和自定义工具写入官方不接受的 ID 前缀，切换官模续聊时会返回 invalid_value。修复只改精确命中的 tool_search_call.id 和 custom_tool_call.id，保留 call_id、工具结果和对话内容；示例：{}{suffix}",
+                    examples(&affected)
+                ),
+                writable,
             ))
         }
+        // check_thread_poisoned_instructions @0x10039b888; run_diagnostics_with_mode C:2610-2686.
         "thread_poisoned_instructions" => {
-            let p = native::plan_poisoned_instruction_repair(&copies, &input.relay).map_err(err)?;
-            let count = p.rollouts.len()
-                + p.unwritable_issues
-                + p.snapshots.iter().map(|s| s.values_updated).sum::<usize>();
-            // 原版只有「健康」一个 ok 常量；异常与「读不全」必须换 label，
-            // 否则会出现 label 说健康、状态却是 warning/error 的自相矛盾。
-            let (status, label) = if count > 0 {
-                ("error", "线程系统提示存在需要修复的记录")
-            } else if !p.warnings.is_empty() {
-                ("warning", "无法完整检查线程系统提示")
-            } else {
-                ("ok", if copies.is_empty() { "线程系统提示健康（数据库不存在，跳过）" } else { "线程系统提示健康" })
+            if copies.is_empty() {
+                return Ok(diagnostic(id, "ok", "线程系统提示健康（数据库不存在，跳过）", String::new(), false));
+            }
+            let v = match core::inspect_thread_poisoned_instructions(&copies) {
+                Ok(v) => v,
+                Err(e) => return Ok(diagnostic(id, "warning", "无法完整读取线程索引", e, false)),
             };
+            let examples = |v: &[&String]| v.iter().take(5).map(|s| s.as_str()).collect::<Vec<_>>().join("、");
+            let issues = v.poisoned.len() + v.missing.len();
+            if issues == 0 {
+                let unreadable = v.unreadable.iter().collect::<Vec<_>>();
+                return Ok(if unreadable.is_empty() {
+                    diagnostic(id, "ok", &format!("线程系统提示健康（已检查 {} 个）", v.checked), String::new(), false)
+                } else {
+                    diagnostic(
+                        id,
+                        "warning",
+                        &format!("{} 条线程无法检查系统提示", unreadable.len()),
+                        format!(
+                            "这些 rollout 无法读取或缺少 session_meta，诊断不能确认系统提示是否健康；示例：{}",
+                            examples(&unreadable)
+                        ),
+                        false,
+                    )
+                });
+            }
+            let suffix = if v.unreadable.is_empty() {
+                String::new()
+            } else {
+                format!("；另有 {} 条线程无法检查，保持原样", v.unreadable.len())
+            };
+            let affected = v.poisoned.iter().chain(&v.missing).collect::<Vec<_>>();
+            let plan = native::plan_poisoned_instruction_repair(&copies, &input.relay).map_err(err)?;
             Ok(diagnostic(
                 id,
-                status,
-                label,
-                format!(
-                    "待修复系统指令或迁移快照 {count} 项；受保护布局 {} 项；未完整读取 {} 项。",
-                    p.unwritable_issues,
-                    p.warnings.len()
+                "error",
+                &format!(
+                    "{issues} 条线程的系统提示异常（污染 {}，缺失/为空 {}）",
+                    v.poisoned.len(),
+                    v.missing.len()
                 ),
-                !p.rollouts.is_empty() || !p.snapshots.is_empty(),
+                format!(
+                    "审批提示词污染会让线程只返回裁决 JSON；系统提示缺失或为空会让官方续聊返回 Instructions are required。修复会先备份，再从正常线程恢复系统提示；找不到完整模板时使用最小安全提示。示例：{}{suffix}",
+                    examples(&affected)
+                ),
+                !plan.rollouts.is_empty() || !plan.snapshots.is_empty(),
             ))
         }
         _ => Err("不是已恢复的线程诊断项目".into()),
@@ -915,16 +970,16 @@ fn unavailable(id: &str) -> DiagnosticItem {
     let label = match id {
         "thread_missing_rollouts" => "无法确认线程 rollout 是否存在",
         "thread_provider_consistency" => "无法完整读取线程数据库",
-        "thread_poisoned_instructions" => "无法完整读取会话基础指令",
+        "thread_poisoned_instructions" => "无法完整读取线程索引",
         "thread_response_item_ids" => "无法完整检查线程调用项 ID",
         "thread_model_catalog_consistency" => "无法完整读取线程模型目录",
         "thread_history_integrity" => "无法完整检查线程历史结构",
-        "legacy_migrated_threads" => "旧版线程迁移（数据库不存在，跳过）",
+        "legacy_migrated_threads" => "无法完整读取线程数据库",
         _ => "无法完整读取线程数据",
     };
     diagnostic(
         id,
-        "ok",
+        "warning",
         label,
         "无法建立稳定的私有索引快照，结果未标为健康。".into(),
         false,

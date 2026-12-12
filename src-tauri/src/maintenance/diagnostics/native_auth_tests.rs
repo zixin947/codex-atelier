@@ -599,7 +599,9 @@ fn standalone_sequence_uses_native_integrity_unlock_takeover_order() {
     assert_eq!(fs::read(f.ctx.home.join("auth.json")).unwrap(), USER);
 }
 #[test]
-fn integrity_excludes_keyring_ephemeral_and_enabled_route_before_auth_io() {
+fn integrity_reports_file_state_for_keyring_ephemeral_without_restore_and_skips_io_when_routed() {
+    // check_auth_integrity @0x100375360 never consults cli_auth_credentials_store; only the
+    // file restore is withheld so a keyring/ephemeral login is never overwritten.
     for store in ["keyring", "ephemeral"] {
         let f = Fixture::new();
         fs::write(
@@ -612,7 +614,7 @@ fn integrity_excludes_keyring_ephemeral_and_enabled_route_before_auth_io() {
             .into_iter()
             .find(|i| i.id == "auth_integrity")
             .unwrap();
-        assert_eq!(check.status, "ok");
+        assert_eq!(check.status, "error");
         assert!(!check.fixable);
         assert!(
             adapter::prepare(&f.ctx, "auth_integrity", &f.backups(), RouterMode::Off)

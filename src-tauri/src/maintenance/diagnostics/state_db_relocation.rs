@@ -30,26 +30,71 @@ fn context(ctx: &Context, config: &toml::Value) -> Result<RelocationContext> {
     })
 }
 
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("?")
+        .to_string()
+}
+
+/// run_diagnostics_with_mode @0x10037e464 C:4858-5230. The backup path in the OldRoot detail
+/// names Atelier's own backup root instead of the original relay/state-db-backups/.
 pub(super) fn inspect(ctx: &Context, config: &toml::Value) -> Result<DiagnosticItem> {
-    let assessment = native::assess(&LocalFs, &context(ctx, config)?);
-    let (status, detail, fixable) = match assessment {
-        Assessment::ActiveOutsideSqlite => ("ok", "活库不在 sqlite/ 子目录，无需清理。".into(), false),
-        Assessment::NoRootDatabases => ("ok", "无旧库残留".into(), false),
-        Assessment::UnconfirmedConfiguration => {
-            let roots = native::list_state_dbs_in(&LocalFs, &ctx.home);
-            if roots.is_empty() {
-                ("ok", "没有根目录旧库，无需清理。".into(), false)
+    let context = context(ctx, config)?;
+    let ok = (
+        "ok",
+        "线程数据库位置正常".to_string(),
+        String::new(),
+        false,
+    );
+    let (status, label, detail, fixable) = match native::assess(&LocalFs, &context) {
+        Assessment::ActiveOutsideSqlite => {
+            let others = native::list_state_dbs_in(&LocalFs, &ctx.home.join("sqlite"))
+                .into_iter()
+                .filter(|p| *p != context.active_database)
+                .collect::<Vec<_>>();
+            if others.is_empty() {
+                ok
             } else {
-                ("warning", "Codex 未明确配置 sqlite_home 为本目录的 sqlite/ 子目录，无法证明根目录库是孤儿库；保留全部数据库。".into(), false)
+                (
+                    "warning",
+                    format!("sqlite/ 子目录留有 {} 本非当前线程数据库", others.len()),
+                    format!(
+                        "当前活库是根目录的 {}；`sqlite/` 子目录下另有 {}。这通常是旧版 Codex 迁移后留下的废弃库，Codex 不会再读它，删除或保留都不影响当前线程。但请注意：它的线程记录仍会被「线程缺历史文件」「provider 未收敛」等检查计入，可能让那些检查报出与当前线程无关的条目。旧版工具不会自动处理这个方向——仅凭路径无法排除「该库刚被迁走」的可能，删错会真丢线程。",
+                        file_name(&context.active_database),
+                        others.iter().map(|p| file_name(p)).collect::<Vec<_>>().join("、")
+                    ),
+                    false,
+                )
             }
         }
-        Assessment::OldRoot { databases } => ("warning", format!(
-            "已明确配置 sqlite_home，发现 {} 个根目录旧库；修复会备份并清理旧库及其 WAL/SHM，不合并或改写活库。", databases.len()), true),
+        Assessment::NoRootDatabases => ok,
+        Assessment::UnconfirmedConfiguration => {
+            if native::list_state_dbs_in(&LocalFs, &ctx.home).is_empty() {
+                ok
+            } else {
+                (
+                    "warning",
+                    "检测到双布局线程数据库".to_string(),
+                    "Codex 未通过 sqlite_home 明确当前数据库目录，旧版工具将保留两处数据库，避免在锁竞争或版本切换期间误删仍在使用的线程库。".to_string(),
+                    false,
+                )
+            }
+        }
+        Assessment::OldRoot { databases } => (
+            "warning",
+            format!("检测到 {} 个旧版线程数据库残留", databases.len()),
+            format!(
+                "当前活库已确认在 sqlite/ 子目录，根目录残留旧库（{}）不再使用。残留旧库不会影响当前线程，但排查时易被误读成过期数据。修复将停止 Codex、备份后删除旧库（备份在 maintenance/state-db-backups/）。",
+                databases.iter().map(|p| file_name(p)).collect::<Vec<_>>().join(", ")
+            ),
+            true,
+        ),
     };
     Ok(DiagnosticItem {
         id: "state_db_relocation".into(),
         group: "runtime".into(),
-        label: "线程数据库位置正常".into(),
+        label,
         status: status.into(),
         detail,
         fixable,

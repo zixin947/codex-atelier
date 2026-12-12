@@ -295,31 +295,65 @@ fn non_file_auth(config: &toml::Value) -> bool {
         Some("keyring" | "ephemeral")
     )
 }
-fn integrity_diagnostic(ctx: &Context, mode: RouterMode) -> DiagnosticItem {
-    let config = match inspect::config(ctx) {
-        Ok(c) => c,
-        Err(_) => {
-            return DiagnosticItem {
-                id: "auth_integrity".into(),
-                group: "auth".into(),
-                status: "warning".into(),
-                label: "文件认证完整性".into(),
-                detail: "配置未通过解析，未恢复认证。".into(),
-                fixable: false,
-            }
+/// AiMaMi 1.2.7 check_auth_integrity @0x100375360 各分支的 detail 原文。
+/// 读取/解析失败的原版 detail 直接拼接错误文本（C:188 `{}`、C:308 `解析错误：{}`）。
+fn integrity_detail(c: &AuthContext, reason: auth::AuthReason) -> String {
+    use auth::AuthReason as R;
+    match reason {
+        R::Missing => {
+            "未发现文件型认证；ChatGPT 可能使用系统凭证存储，请在原生客户端确认登录状态。".into()
         }
-    };
-    if non_file_auth(&config) {
+        R::Unreadable => fs::read_to_string(c.auth_path())
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default(),
+        R::Empty => "文件内容被清空，Codex 无法正常鉴权".into(),
+        R::InvalidJson => fs::read_to_string(c.auth_path())
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).err())
+            .map(|e| format!("解析错误：{e}"))
+            .unwrap_or_default(),
+        R::MissingToken => {
+            "OAuth 凭证缺失，智能路由透传官方模型将返回 401。可能被第三方工具清空".into()
+        }
+        R::MalformedToken => "token 不像是有效的 JWT，可能已损坏或被篡改".into(),
+        R::PlaceholderToken => {
+            let chars = fs::read_to_string(c.auth_path())
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .and_then(|v| {
+                    v.pointer("/tokens/access_token")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|t| t.chars().count())
+                })
+                .unwrap_or(0);
+            format!("检测到无效占位符 token（长度：{chars} 字符），可能被第三方工具覆盖")
+        }
+        R::ManagedVirtual | R::OAuthToken | R::ApiKey => String::new(),
+    }
+}
+fn integrity_diagnostic(ctx: &Context, mode: RouterMode) -> DiagnosticItem {
+    // run_diagnostics_with_mode @0x10037e464 C:963-981：路由启用时原版不调用
+    // check_auth_integrity，按无账号模式二选一写 ok 文案。
+    if mode.enabled() {
         return DiagnosticItem {
             id: "auth_integrity".into(),
             group: "auth".into(),
             status: "ok".into(),
-            label: "文件认证完整性".into(),
-            detail: "当前认证存储不是文件模式；不读取或恢复 auth.json，不访问钥匙串。".into(),
+            label: if mode == RouterMode::NoAccount {
+                "无账号模式不使用 OpenAI 认证"
+            } else {
+                "登录由 ChatGPT 原生管理，不以 auth.json 判断登录状态"
+            }
+            .into(),
+            detail: String::new(),
             fixable: false,
         };
     }
-    let check = auth::check_auth_integrity(&context(ctx, mode));
+    let c = context(ctx, mode);
+    let check = auth::check_auth_integrity(&c);
+    // 原版不读 cli_auth_credentials_store；Atelier 只在非文件存储时不写入 auth.json（适配边界）。
+    let writable_store = inspect::config(ctx).is_ok_and(|config| !non_file_auth(&config));
     DiagnosticItem {
         id: "auth_integrity".into(),
         group: "auth".into(),
@@ -330,10 +364,9 @@ fn integrity_diagnostic(ctx: &Context, mode: RouterMode) -> DiagnosticItem {
         }
         .into(),
         label: check.label().into(),
-        detail:
-            "本地文件检查不验证在线登录、签名或额度；按 accounts/backups 原生候选恢复，不展示凭据。"
-                .into(),
+        detail: integrity_detail(&c, check.reason),
         fixable: check.fixable
+            && writable_store
             && prepare(
                 ctx,
                 "auth_integrity",
@@ -343,22 +376,68 @@ fn integrity_diagnostic(ctx: &Context, mode: RouterMode) -> DiagnosticItem {
             .is_ok_and(|p| !p.body.files().changes.is_empty()),
     }
 }
+/// check_router_unlock_auth_residue @0x100397070：三种路由模式各有 ok / error 文案。
+/// 返回 (status, label, detail)。
+fn unlock_texts(c: &AuthContext, mode: RouterMode) -> (&'static str, &'static str, &'static str) {
+    let live_virtual = matches!(
+        unlock::live_auth_state(c),
+        unlock::LiveAuthState::VirtualApiKey | unlock::LiveAuthState::FlaggedUnlock
+    );
+    let residue = unlock::has_residue(c) || fs::metadata(unlock::legacy_marker_path(c)).is_ok();
+    match mode {
+        RouterMode::Off if live_virtual => (
+            "error",
+            "路由已关闭但虚拟账号 auth 仍残留",
+            "Codex 可能误以为当前是可用账号，但官方模型透传会失败；应恢复真实 auth 或删除虚拟 auth。",
+        ),
+        RouterMode::Off if residue => (
+            "error",
+            "路由已关闭但虚拟账号恢复文件仍残留",
+            "当前 auth.json 未被虚拟账号占用，但 marker/backup 未完成清理；可安全执行修复以收敛 NativeOff 状态。",
+        ),
+        RouterMode::Off => ("ok", "无虚拟账号残留", ""),
+        RouterMode::Native if live_virtual || residue => (
+            "error",
+            "真实账号模式仍有旧版工具受管认证残留",
+            "真实账号模式应使用当前 ChatGPT OAuth 登录；可安全恢复或保留用户最新登录，并清理旧版工具 marker/backup。",
+        ),
+        RouterMode::Native => ("ok", "真实账号模式无受管认证残留", ""),
+        RouterMode::NoAccount if residue => (
+            "error",
+            "无账号模式仍有旧版受管认证残留",
+            "原生无账号模式不需要占位 Key；请执行路由目标态修复，安全恢复旧认证，不能直接删除 auth.json。",
+        ),
+        RouterMode::NoAccount => ("ok", "原生无账号模式正常，未接管用户认证", ""),
+    }
+}
+/// check_takeover_backup_orphan @0x10038fafc：备份存在时按路由开关区分 warning 与正常接管态。
+fn takeover_texts(c: &AuthContext) -> (&'static str, &'static str, &'static str) {
+    if !takeover::backup_exists(c) {
+        ("ok", "无 takeover 备份残留", "")
+    } else if c.router_mode.enabled() {
+        ("ok", "takeover 备份存在（路由启用中，正常）", "")
+    } else {
+        (
+            "warning",
+            "路由已关闭但 takeover 备份仍存在",
+            "第三方/用户路由配置仍处于旧版工具隔离备份中，应还原后删除备份文件。",
+        )
+    }
+}
 fn diagnostic(ctx: &Context, id: &str, mode: RouterMode) -> DiagnosticItem {
     if id == "auth_integrity" {
         return integrity_diagnostic(ctx, mode);
     }
     let c = context(ctx, mode);
-    let level = match id {
-        "router_unlock_auth_residue" => unlock::check_router_unlock_auth_residue(&c),
-        _ => takeover::check_takeover_backup_orphan(&c),
-    };
-    let (group, label) = if id == "router_unlock_auth_residue" {
-        ("auth", "无虚拟账号残留")
+    let (group, (status, label, detail)) = if id == "router_unlock_auth_residue" {
+        ("auth", unlock_texts(&c, mode))
     } else {
-        ("config", "无 takeover 备份残留")
+        ("config", takeover_texts(&c))
     };
-    let(status,detail)=match(id,level){(_,Level::Ok)=>("ok","原生残留检查通过。"),("router_unlock_auth_residue",_)=>("error","发现原生路由认证标记、认证备份或受管虚拟认证；恢复将按当前登录状态与备份内容逐项判断。"),_=>("warning","路由关闭后仍有原生配置接管备份；恢复会保留当前冲突值，损坏备份需隔离。")};
-    let fixable = level != Level::Ok
+    // 原版 NoAccount 残留 fixable=0（C:235-239），其余非 ok 分支 fixable=1；
+    // Atelier 仍要求能生成非空的已审阅计划，计划为空时不提供修复。
+    let fixable = status != "ok"
+        && !(id == "router_unlock_auth_residue" && mode == RouterMode::NoAccount)
         && prepare(
             ctx,
             id,
@@ -366,11 +445,6 @@ fn diagnostic(ctx: &Context, id: &str, mode: RouterMode) -> DiagnosticItem {
             mode,
         )
         .is_ok_and(|p| !p.body.files().changes.is_empty());
-    let detail = if level != Level::Ok && mode == RouterMode::NoAccount {
-        "无账号路由启用时保留认证和接管备份；请先关闭该模式。"
-    } else {
-        detail
-    };
     DiagnosticItem {
         id: id.into(),
         group: group.into(),

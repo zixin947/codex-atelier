@@ -112,7 +112,14 @@ fn relocation_preview_and_apply_back_up_all_old_sidecars_and_keep_active_databas
     }
     let active_before = fs::read(&active).unwrap();
     let report = inspect::run(&f.ctx).unwrap();
-    assert!(item(&report, "state_db_relocation").fixable);
+    // run_diagnostics_with_mode C:4858-5230 OldRoot branch.
+    let relocation = item(&report, "state_db_relocation");
+    assert_eq!(
+        (relocation.status.as_str(), relocation.label.as_str()),
+        ("warning", "检测到 1 个旧版线程数据库残留")
+    );
+    assert!(relocation.detail.contains("根目录残留旧库（state_4.sqlite）不再使用"));
+    assert!(relocation.fixable);
     let ticket = repair::preview(&f.ctx, "state_db_relocation").unwrap();
     assert!(ticket.view.requires_desktop_closed);
     assert!(old_files.iter().all(|path| path.exists()));
@@ -166,7 +173,13 @@ fn relocation_does_not_delete_root_dbs_for_an_arbitrary_configured_directory() {
         serde_json::to_string(&elsewhere.to_string_lossy()).unwrap()
     ));
     let report = inspect::run(&f.ctx).unwrap();
-    assert!(!item(&report, "state_db_relocation").fixable);
+    let relocation = item(&report, "state_db_relocation");
+    // C:4858-5230: an active database outside sqlite/ with databases left in sqlite/.
+    assert_eq!(
+        (relocation.status.as_str(), relocation.label.as_str()),
+        ("warning", "sqlite/ 子目录留有 1 本非当前线程数据库")
+    );
+    assert!(!relocation.fixable);
     assert!(repair::preview(&f.ctx, "state_db_relocation").is_err());
     assert_eq!(fs::read(old).unwrap(), b"keep");
 }
@@ -812,17 +825,22 @@ fn explicit_structural_manager_marker_is_reported_without_deleting_provider() {
 }
 
 #[test]
-fn non_file_auth_does_not_diagnose_stale_auth_file_as_active_login() {
+fn non_file_auth_reports_file_state_but_never_offers_file_restore() {
+    // check_auth_integrity @0x100375360 and the token-expiry branches (C:3940-4332) read
+    // auth.json regardless of cli_auth_credentials_store; only the repair is withheld so a
+    // keyring/ephemeral login is never overwritten with a file credential.
     for mode in ["keyring", "ephemeral"] {
         let f = Fixture::new();
         f.config(&format!("cli_auth_credentials_store='{mode}'\n"));
         fs::write(f.ctx.home.join("auth.json"), b"stale-invalid-auth").unwrap();
         let report = inspect::run(&f.ctx).unwrap();
-        assert_eq!(item(&report, "auth_integrity").status, "ok");
-        // The credential observer explicitly reports an unauthorized source as unknown,
-        // rather than inferring token health from the stale file.
-        assert_eq!(item(&report, "auth_token_expiry").status, "warning");
-        assert!(item(&report, "auth_token_expiry").detail.contains("未授权"));
+        assert_eq!(item(&report, "auth_integrity").status, "error");
+        assert!(!item(&report, "auth_integrity").fixable);
+        assert_eq!(item(&report, "auth_token_expiry").status, "ok");
+        assert_eq!(
+            item(&report, "auth_token_expiry").label,
+            "Token 过期检测（JSON 损坏，跳过）"
+        );
         assert_eq!(
             fs::read(f.ctx.home.join("auth.json")).unwrap(),
             b"stale-invalid-auth"
@@ -1179,7 +1197,7 @@ fn every_label_matches_the_public_display_text() {
         ("config_stale", "Codex 配置一致性正常"),
         ("config_global_validity", "本地配置引用检查通过"),
         ("router_recovery_record", "路由恢复记录可正常读取"),
-        ("router_http_contract", "aimai1 HTTP-only 路由契约正常"),
+        ("router_http_contract", "Router HTTP 契约（路由未启用，跳过）"),
         (
             "router_postcondition",
             "目标态非配置维度稳定（配置偏差由 config_stale 报告）",
@@ -1219,7 +1237,7 @@ fn every_label_matches_the_public_display_text() {
             "thread_response_item_ids",
             "线程调用项 ID 健康（数据库不存在，跳过）",
         ),
-        ("legacy_migrated_threads", "无旧版线程迁移残留"),
+        ("legacy_migrated_threads", "旧版线程迁移（数据库不存在，跳过）"),
         ("residual_manifest", "无残留迁移 manifest"),
         ("residual_cache", "无残留 relay-state-cache"),
         ("codex_home_writable", "文件系统正常（空间检测不可用）"),

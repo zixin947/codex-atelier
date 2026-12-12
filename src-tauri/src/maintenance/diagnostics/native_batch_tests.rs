@@ -242,7 +242,7 @@ fn production_native_batch_ordinary_residuals_are_real_separate_ordered_actions(
         serde_json::to_vec(&json!({"fixture":"manifest"})).unwrap(),
     )
     .unwrap();
-    fs::write(relay.join("relay-state-cache.json"), b"fixture cache").unwrap();
+    fs::write(relay.join("relay-state-cache.json"), br#"{"entries":[{"model":"aimami_relay_deleted"}]}"#).unwrap();
     let plan = prepare(&f.ctx).unwrap();
     let outcome = f.apply(&plan);
     let stages = outcome
@@ -382,7 +382,7 @@ fn production_native_batch_ordinary_auth_failure_keeps_partial_failed_ids_and_co
     // A synthetic directory forces actual fixed-path lock open to fail immediately.
     fs::create_dir(f.ctx.home.join("accounts/.live-auth.lock")).unwrap();
     let cache = f.ctx.home.join("codexmate/relay/relay-state-cache.json");
-    fs::write(&cache, b"synthetic obsolete cache").unwrap();
+    fs::write(&cache, br#"{"entries":[{"model":"aimami_relay_deleted"}]}"#).unwrap();
     let plan = prepare(&f.ctx).unwrap();
     let outcome = f.apply(&plan);
     assert!(

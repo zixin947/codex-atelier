@@ -303,11 +303,24 @@ fn proxy_diagnostic(
             }
         }
     };
+    // run_diagnostics_with_mode C:1300-1330：路由关闭 → 跳过；运行 → 「本地代理运行中 :端口」；
+    // 其余 → 「本地代理未运行」。label 与 status 同源。
+    let label = match (status, snapshot) {
+        (_, Ok(source)) if source.target() == TransitionTarget::NativeOff => {
+            "本地代理（智能路由未启用，跳过检测）".to_string()
+        }
+        ("ok", _) => ctx
+            .proxy_handle
+            .as_ref()
+            .map(|handle| format!("本地代理运行中 :{}", handle.port))
+            .unwrap_or_else(|| "本地代理运行中".into()),
+        _ => "本地代理未运行".to_string(),
+    };
     DiagnosticItem {
         id: "proxy_running".into(),
         group: "runtime".into(),
         status: status.into(),
-        label: "本地代理运行状态".into(),
+        label,
         detail,
         fixable: false,
     }
@@ -409,32 +422,10 @@ fn augment_report(
     } else {
         report.items.push(item);
     }
-    let journal_root = ctx.app_root.join("gateway");
-    match JournalStore::new(&journal_root).read_checked() {
-        Ok(Some(journal)) => {
-            report.transition_in_flight |= journal.is_active();
-            if let Some(item) = report
-                .items
-                .iter_mut()
-                .find(|i| i.id == "router_recovery_record")
-            {
-                item.status = if journal.is_active() { "warning" } else { "ok" }.into();
-                item.detail = format!("Atelier 路由记录：{:?} / {}", journal.target, journal.phase);
-                item.fixable = false;
-            }
-        }
-        Err(e) => {
-            if let Some(item) = report
-                .items
-                .iter_mut()
-                .find(|i| i.id == "router_recovery_record")
-            {
-                item.status = "error".into();
-                item.detail = format!("Atelier 路由恢复记录无法读取，未作为空记录处理：{e}");
-                item.fixable = false;
-            }
-        }
-        Ok(None) => (),
+    // router_recovery_record 由 inspect::recovery_record 按原版 ensure_recovery_records_allowed
+    // 判定；在途记录只影响 transitionInFlight，不改变该项状态。
+    if let Ok(Some(journal)) = JournalStore::new(&ctx.app_root.join("gateway")).read_checked() {
+        report.transition_in_flight |= journal.is_active();
     }
     report.has_issues = report
         .items

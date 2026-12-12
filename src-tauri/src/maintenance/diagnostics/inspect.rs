@@ -79,6 +79,88 @@ fn json_file(p: &Path) -> Result<Value> {
 fn presence(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok()
 }
+/// run_diagnostics_with_mode @0x10037e464 C:874-960 调用
+/// router_transition::ensure_recovery_records_allowed @0x10033ba1c：转换记录 read_checked、
+/// 两份模型恢复日志与接管备份校验全部通过才 ok，任一失败即 error（不看记录是否在途）。
+/// Atelier 另有网关转换记录（app_root/gateway），同样只做 read_checked 校验。
+pub(super) fn recovery_record(ctx: &Context) -> DiagnosticItem {
+    let checked = atelier_maintenance_core::manager::ensure_recovery_records_allowed(
+        &ctx.home.join("codexmate/relay"),
+    )
+    .and_then(|_| {
+        atelier_maintenance_core::transition_journal::JournalStore::new(
+            &ctx.app_root.join("gateway"),
+        )
+        .read_checked()
+        .map(|_| ())
+    });
+    let (status, label, detail) = match checked {
+        Ok(()) => ("ok", "路由恢复记录可正常读取", String::new()),
+        Err(e) => (
+            "error",
+            "路由恢复记录需要单独处理",
+            format!("恢复资料已保留；当前自动修复不会覆盖或删除它。{e}"),
+        ),
+    };
+    DiagnosticItem {
+        id: "router_recovery_record".into(),
+        group: "runtime".into(),
+        status: status.into(),
+        label: label.into(),
+        detail,
+        fixable: false,
+    }
+}
+/// Atelier 网关 HTTP 契约的逐项偏差，用于「路由契约异常（N 项）」的计数与说明。
+fn http_contract_issues(
+    section: Option<&toml::Value>,
+    base: Option<&str>,
+    expected_port: Option<u64>,
+) -> Vec<String> {
+    let mut issues = vec![];
+    if expected_port.is_none() {
+        issues.push("Atelier 网关端口未知".to_string());
+    }
+    match base.map(url::Url::parse) {
+        None => issues.push("缺少 base_url".into()),
+        Some(Err(_)) => issues.push("base_url 不是有效 URL".into()),
+        Some(Ok(u)) => {
+            if u.scheme() != "http" {
+                issues.push("base_url 不是 http".into());
+            }
+            if !matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) {
+                issues.push("base_url 不是本机地址".into());
+            }
+            if expected_port.is_some() && u.port().map(u64::from) != expected_port {
+                issues.push("base_url 端口与 Atelier 网关不一致".into());
+            }
+            if u.path().trim_end_matches('/') != "/v1" {
+                issues.push("base_url 路径不是 /v1".into());
+            }
+            if !u.username().is_empty()
+                || u.password().is_some()
+                || u.query().is_some()
+                || u.fragment().is_some()
+            {
+                issues.push("base_url 含凭据、查询或片段".into());
+            }
+        }
+    }
+    let field = |k: &str| section.and_then(|s| s.get(k));
+    if field("wire_api").and_then(|v| v.as_str()) != Some("responses") {
+        issues.push("wire_api 不是 responses".into());
+    }
+    if field("env_key").and_then(|v| v.as_str()) != Some("ATELIER_GATEWAY_TOKEN") {
+        issues.push("env_key 不是 ATELIER_GATEWAY_TOKEN".into());
+    }
+    if field("requires_openai_auth").and_then(|v| v.as_bool()) != Some(false) {
+        issues.push("requires_openai_auth 不是 false".into());
+    }
+    if field("supports_websockets").and_then(|v| v.as_bool()) != Some(false) {
+        issues.push("supports_websockets 不是 false".into());
+    }
+    issues
+}
 pub(super) fn transition_in_flight(ctx: &Context) -> bool {
     atelier_maintenance_core::transition_journal::JournalStore::new(
         &ctx.home.join("codexmate/relay"),
@@ -467,27 +549,37 @@ fn run_observed(ctx: &Context) -> Result<DiagnosticReport> {
         access_detail,
         false,
     );
-    let (replace_status, replace_detail) = match config_access {
-        Ok(o) if !o.exists => ("ok", "配置文件不存在，未创建文件".into()),
-        Ok(o) if !o.is_regular_file || o.is_symlink => {
-            ("error", "配置不是普通文件或为符号链接，不能安全替换".into())
-        }
-        Ok(o) if o.readonly => ("warning", "配置权限位标记为只读，未修改权限".into()),
-        Ok(_) => (
-            "ok",
-            "元数据与类型检查通过；与原版一致未执行配置试写，ACL、实际替换及沙盒权限仍需写入时确认"
-                .into(),
+    // run_diagnostics_with_mode @0x10037e464 C:994-1196：metadata NotFound → ok；
+    // 其他错误 → warning；普通文件且有任一写位 → ok；无写位 → error；非普通文件 → error。
+    // Atelier 适配：原版 metadata 跟随符号链接，这里用 lstat，符号链接按「不是普通文件」报告，
+    // 因为 Atelier 的配置写入路径拒绝经符号链接替换。
+    let (replace_status, replace_label, replace_detail) = match config_access {
+        Ok(o) if !o.exists => ("ok", "config.toml 尚不存在（正常）".to_string(), String::new()),
+        Ok(o) if !o.is_regular_file || o.is_symlink => (
+            "error",
+            "config.toml 不是普通文件".to_string(),
+            format!(
+                "{} 不是普通文件，智能路由无法安全原子替换",
+                ctx.config().display()
+            ),
         ),
+        Ok(o) if o.readonly => (
+            "error",
+            "config.toml 为只读".to_string(),
+            "Windows 只读属性会导致路由开启/关闭写入 config.toml 时被拒绝访问。请先解除只读属性后重试。".to_string(),
+        ),
+        Ok(_) => ("ok", "config.toml 权限未显示只读".to_string(), String::new()),
         Err(e) => (
             "warning",
-            format!("无法核对配置元数据：{e}；未执行写入或权限变更"),
+            "无法检查 config.toml 可替换性".to_string(),
+            e.to_string(),
         ),
     };
     add(
         &mut items,
         "config_replace_readiness",
         "config",
-        "config.toml 权限未显示只读",
+        &replace_label,
         replace_status,
         replace_detail,
         false,
@@ -626,31 +718,66 @@ fn run_observed(ctx: &Context) -> Result<DiagnosticReport> {
             && writable
             && route_section.is_some_and(|s| s.is_table()),
     );
+    // check_router_http_contract @0x100387550：未启用 → 跳过；config 不可读 → warning；
+    // TOML 损坏 → ok 等待语法修复；缺 provider → error；契约偏差 → error「异常（N 项）」。
+    // Atelier 适配：路由启用以「config 选择 Atelier 受管 provider」判定（原版读 RelayState.enabled），
+    // 契约字段为 Atelier 网关的 HTTP /v1、端口、Responses、环境变量认证与关闭 WebSocket。
+    let http_fixable = managed
+        && !route_valid
+        && expected_port.is_some()
+        && writable
+        && route_section.is_some_and(|s| s.is_table());
+    let (http_status, http_label, http_detail) = if ctx.config().exists()
+        && read_bounded(&ctx.config(), 1024 * 1024).is_err()
+    {
+        (
+            "warning",
+            "Router HTTP 契约（config 不可读，跳过）".to_string(),
+            "无法读取 config.toml".to_string(),
+        )
+    } else if !config_ok {
+        (
+            "ok",
+            "Router HTTP 契约（TOML 损坏，等待语法修复）".to_string(),
+            String::new(),
+        )
+    } else if !managed {
+        (
+            "ok",
+            "Router HTTP 契约（路由未启用，跳过）".to_string(),
+            String::new(),
+        )
+    } else if route_section.is_none() {
+        (
+            "error",
+            "缺少 aimai1 HTTP-only provider".to_string(),
+            format!("路由已启用，但 config.toml 中没有 [model_providers.{p}]"),
+        )
+    } else if route_valid {
+        (
+            "ok",
+            "aimai1 HTTP-only 路由契约正常".to_string(),
+            String::new(),
+        )
+    } else {
+        let issues = http_contract_issues(route_section, base, expected_port);
+        (
+            "error",
+            format!("aimai1 HTTP-only 路由契约异常（{} 项）", issues.len()),
+            issues.join("；"),
+        )
+    };
     add(
         &mut items,
         "router_http_contract",
         "config",
-        "aimai1 HTTP-only 路由契约正常",
-        if !managed {
-            "ok"
-        } else if route_valid {
-            "ok"
-        } else {
-            "error"
-        },
-        "核对本机 HTTP /v1、网关端口、Responses 协议、环境变量认证及关闭 WebSocket",
-        managed
-            && !route_valid
-            && expected_port.is_some()
-            && writable
-            && route_section.is_some_and(|s| s.is_table()),
+        &http_label,
+        http_status,
+        http_detail,
+        http_fixable,
     );
+    items.push(recovery_record(ctx));
     for (id, label, path) in [
-        (
-            "router_recovery_record",
-            "路由恢复记录可正常读取",
-            "gateway/recovery.json",
-        ),
         (
             "router_postcondition",
             "目标态非配置维度稳定（配置偏差由 config_stale 报告）",
@@ -788,28 +915,11 @@ fn run_observed(ctx: &Context) -> Result<DiagnosticReport> {
         "未联网获取官方目录，也没有可验证的最近请求记录",
         false,
     );
-    let auth = ctx.home.join("auth.json");
     let non_file_auth = matches!(
         c.get("cli_auth_credentials_store").and_then(|v| v.as_str()),
         Some("keyring" | "ephemeral")
     );
-    let a = if !non_file_auth && presence(&auth) {
-        Some(json_file(&auth))
-    } else {
-        None
-    };
-    let av = a.as_ref().and_then(|v| v.as_ref().ok());
-    if non_file_auth {
-        add(
-            &mut items,
-            "auth_integrity",
-            "auth",
-            "文件认证完整性",
-            "ok",
-            "当前认证存储不是文件模式；不读取或恢复 auth.json，不访问钥匙串",
-            false,
-        );
-    } else {
+    {
         let check = atelier_maintenance_core::auth::check_auth_integrity(
             &atelier_maintenance_core::auth::AuthContext::new(
                 &ctx.home,
@@ -824,12 +934,11 @@ fn run_observed(ctx: &Context) -> Result<DiagnosticReport> {
         };
         add(&mut items,"auth_integrity","auth",check.label(),status,
             "本地文件检查，不验证在线登录状态、签名或额度；恢复候选来自 accounts/backups 并按修改时间选择，不显示凭据",
-            config_ok && check.fixable);
+            config_ok && !non_file_auth && check.fixable);
     }
     items.extend(super::credential_checks::inspect(
         ctx,
         &c,
-        av,
         (now_ms() / 1000) as i64,
     ));
     add(
@@ -893,38 +1002,7 @@ fn run_observed(ctx: &Context) -> Result<DiagnosticReport> {
         );
     }
     for kind in super::residual_cleanup::Kind::ALL {
-        let state = if config_ok {
-            kind.existing(ctx)
-                .and_then(|files| Ok((files, kind.repairable(ctx, &c)?)))
-        } else {
-            Err("配置无法解析，尚不能确认路由状态".into())
-        };
-        let (status, detail, fixable) = match state {
-            Ok((files, _)) if files.is_empty() => ("ok", "无路由残留文件".into(), false),
-            Ok((_, inactive)) if inactive.is_empty() => (
-                "ok",
-                "文件存在，所属路由启用中正常使用；不会删除".into(),
-                false,
-            ),
-            Ok((_, files)) => (
-                "warning",
-                format!(
-                    "路由已关闭，发现 {} 个残留文件；修复将先备份再删除",
-                    files.len()
-                ),
-                true,
-            ),
-            Err(e) => ("warning", e, false),
-        };
-        add(
-            &mut items,
-            kind.id(),
-            "runtime",
-            kind.label(),
-            status,
-            detail,
-            fixable,
-        );
+        items.push(super::residual_cleanup::diagnose(ctx, &c, config_ok, kind));
     }
     let dirs = super::access_checks::native_directories(&ctx.home);
     let (mut directory_status, mut directory_detail) =

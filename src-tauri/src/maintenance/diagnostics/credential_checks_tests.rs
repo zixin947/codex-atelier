@@ -33,53 +33,73 @@ fn token(exp: Value, refresh: bool) -> Value {
         .encode(serde_json::to_vec(&json!({"exp":exp})).unwrap());
     json!({"tokens":{"access_token":format!("e30.{payload}.synthetic-secret"),"refresh_token":if refresh {"synthetic-refresh"} else {""}}})
 }
+fn parsed(auth: &Value, router_on: bool, now: i64) -> DiagnosticItem {
+    token_expiry(AuthFile::Parsed(auth), router_on, now)
+}
 #[test]
 fn token_thresholds_refresh_and_output_redaction_are_native_equivalent() {
+    // run_diagnostics_with_mode C:3940-4332.
     for refresh in [false, true] {
-        for (remaining, expected) in [
-            (-1, "error"),
-            (0, "error"),
-            (1, "warning"),
-            (3599, "warning"),
-            (3600, "ok"),
-            (86400, "ok"),
+        for (remaining, expected, label) in [
+            (-61, "error", if refresh { "access_token 已过期" } else { "access_token 已过期且无 refresh_token" }),
+            (0, "error", if refresh { "access_token 已过期" } else { "access_token 已过期且无 refresh_token" }),
+            (1, "warning", "access_token 将在 0 分钟后过期"),
+            (3599, "warning", "access_token 将在 59 分钟后过期"),
+            (3600, "ok", "access_token 有效（剩余 1 小时）"),
+            (86399, "ok", "access_token 有效（剩余 23 小时）"),
+            (90000, "ok", "access_token 有效（剩余 1 天 1 小时）"),
         ] {
-            let auth = token(json!(10000 + remaining), refresh);
-            let check = token_expiry(Some(&auth), false, false, 10000);
-            assert_eq!(
-                check.status, expected,
-                "remaining={remaining}, refresh={refresh}"
-            );
+            let auth = token(json!(100000 + remaining), refresh);
+            let check = parsed(&auth, false, 100000);
+            assert_eq!(check.status, expected, "remaining={remaining}, refresh={refresh}");
+            assert_eq!(check.label, label, "remaining={remaining}, refresh={refresh}");
             assert!(!check.fixable);
-            assert!(check.detail.contains(if refresh {
-                "存在 refresh_token"
-            } else {
-                "缺少 refresh_token"
-            }));
             let output = serde_json::to_string(&check).unwrap();
             assert!(!output.contains("synthetic-secret") && !output.contains("synthetic-refresh"));
         }
     }
+    let expired = parsed(&token(json!(100000 - 125), true), false, 100000);
+    assert_eq!(
+        expired.detail,
+        "已过期 2 分钟。有 refresh_token，请在账号管理页刷新或切换账号自动续期"
+    );
+    assert_eq!(
+        parsed(&token(json!(100000 + 120), false), false, 100000).detail,
+        "无 refresh_token，过期后需重新登录"
+    );
 }
 #[test]
-fn missing_malformed_and_non_file_observations_do_not_claim_session_health() {
+fn missing_malformed_and_skip_branches_follow_the_original_order() {
     for auth in [json!({}), json!({"tokens":{"access_token":""}})] {
-        assert_eq!(token_expiry(Some(&auth), false, false, 1).status, "error");
+        let check = parsed(&auth, false, 1);
+        assert_eq!((check.status.as_str(), check.label.as_str()), ("error", "access_token 为空"));
     }
     for auth in [
         json!({"tokens":{"access_token":"invalid"}}),
         token(json!("not-a-timestamp"), false),
         token(json!(null), false),
     ] {
-        assert_eq!(token_expiry(Some(&auth), false, false, 1).status, "warning");
+        let check = parsed(&auth, false, 1);
+        assert_eq!(
+            (check.status.as_str(), check.label.as_str()),
+            ("warning", "无法解析 access_token 过期时间")
+        );
     }
-    assert_eq!(token_expiry(None, false, false, 1).status, "ok");
+    let label = |a: AuthFile<'_>, on: bool| {
+        let c = token_expiry(a, on, 1);
+        assert_eq!(c.status, "ok");
+        c.label
+    };
+    assert_eq!(label(AuthFile::Missing, false), "Token 过期检测（无 auth.json，跳过）");
+    assert_eq!(label(AuthFile::Unreadable, false), "Token 过期检测（无法读取，跳过）");
+    assert_eq!(label(AuthFile::Invalid, false), "Token 过期检测（JSON 损坏，跳过）");
     assert_eq!(
-        token_expiry(Some(&json!({"auth_mode":"apikey"})), false, false, 1).status,
-        "ok"
+        label(AuthFile::Parsed(&json!({"auth_mode":"apikey"})), false),
+        "Token 过期检测（API Key 模式，不适用）"
     );
-    assert_eq!(token_expiry(Some(&json!({})), false, true, 1).status, "ok");
-    assert_eq!(token_expiry(None, true, true, 1).status, "warning");
+    // Router-on precedes every file branch.
+    assert_eq!(label(AuthFile::Invalid, true), "路由不探测或刷新 OpenAI Token，登录交给 ChatGPT");
+    assert_eq!(label(AuthFile::Parsed(&json!({})), true), "路由不探测或刷新 OpenAI Token，登录交给 ChatGPT");
 }
 #[derive(Default)]
 struct FakeKeychain {
@@ -261,7 +281,7 @@ fn excluded_key_inventory_is_not_inspected_or_reported() {
     })
     .unwrap();
     fs::write(&secret, &bytes).unwrap();
-    let checks = inspect(&ctx, &toml::Value::Table(Default::default()), None, 10000);
+    let checks = inspect(&ctx, &toml::Value::Table(Default::default()), 10000);
     assert_eq!(checks[0].status, "ok");
     assert_eq!(checks.len(), 1);
     assert_eq!(checks[0].id, "auth_token_expiry");
@@ -274,13 +294,13 @@ fn excluded_key_inventory_is_not_inspected_or_reported() {
     )
     .unwrap();
     assert_eq!(
-        inspect(&ctx, &toml::Value::Table(Default::default()), None, 10000).iter().any(|i| i.id == "api_key_integrity"),
+        inspect(&ctx, &toml::Value::Table(Default::default()), 10000).iter().any(|i| i.id == "api_key_integrity"),
         false
     );
     assert!(!ctx.home.join("codexmate/relay/keys").exists());
     fs::write(native_catalog::native_state_path(&ctx.home), b"invalid").unwrap();
     assert_eq!(
-        inspect(&ctx, &toml::Value::Table(Default::default()), None, 10000).iter().any(|i| i.id == "api_key_integrity"),
+        inspect(&ctx, &toml::Value::Table(Default::default()), 10000).iter().any(|i| i.id == "api_key_integrity"),
         false
     );
     assert!(!serde_json::to_string(&checks)

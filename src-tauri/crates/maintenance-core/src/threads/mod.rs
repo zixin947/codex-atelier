@@ -574,6 +574,16 @@ pub fn diagnostic_valid_provider_ids_from_sources(
         sections.as_ref().map_err(|_| "config read failed"),
     )
 }
+/// The shared observation keeps only identity fields of the first session_meta, so its
+/// precomputed instruction verdict is used instead of re-reading the trimmed value.
+fn first_session_instruction_issue(path: &std::path::Path) -> Option<repair::SessionInstructionIssue> {
+    if let Some(observed) = observation::read(path) {
+        let observed = observed.ok()?;
+        observed.first_meta.as_ref()?;
+        return Some(observed.instruction_issue);
+    }
+    first_session_meta(path).map(|meta| repair::session_meta_instruction_issue_value(&meta))
+}
 fn first_session_meta(path: &std::path::Path) -> Option<serde_json::Value> {
     if let Some(observed) = observation::read(path) {
         return observed.ok()?.first_meta.clone();
@@ -608,6 +618,45 @@ fn first_session_meta(path: &std::path::Path) -> Option<serde_json::Value> {
             return Some(v);
         }
     }
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PoisonedInstructionInspection {
+    pub checked: usize,
+    pub poisoned: Vec<String>,
+    pub missing: Vec<String>,
+    pub unreadable: Vec<String>,
+}
+/// Producer half of check_thread_poisoned_instructions @0x10039b888 (C:117-290): active main
+/// threads only, deduplicated by rollout path. A row without a rollout path, or whose rollout
+/// has no readable session_meta, is unreadable. Relay migration snapshots are a fix-side
+/// concern and are not inspected by the diagnostic.
+pub fn inspect_thread_poisoned_instructions(
+    dbs: &[PathBuf],
+) -> Result<PoisonedInstructionInspection, String> {
+    use repair::SessionInstructionIssue as Issue;
+    let mut i = PoisonedInstructionInspection::default();
+    let mut seen = BTreeSet::new();
+    for row in collect_diagnostic_main_threads(dbs)? {
+        let Some(path) = row.rollout_path else {
+            i.unreadable.push(row.id);
+            continue;
+        };
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        i.checked += 1;
+        match first_session_instruction_issue(std::path::Path::new(&path)) {
+            None => i.unreadable.push(row.id),
+            Some(Issue::Healthy) => {}
+            Some(Issue::Poisoned) => i.poisoned.push(row.id),
+            Some(Issue::Missing) => i.missing.push(row.id),
+        }
+    }
+    for ids in [&mut i.poisoned, &mut i.missing, &mut i.unreadable] {
+        ids.sort();
+        ids.dedup();
+    }
+    Ok(i)
 }
 /// 0x1003b2284: recognize generated Documents/Codex/YYYY-MM-DD path components.
 pub fn is_codex_generated_projectless_dir(path: &str) -> bool {

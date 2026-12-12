@@ -988,7 +988,7 @@ fn all_residual_only_batch_does_not_stop_the_fake_desktop_or_create_router_state
     let relay = f.ctx.home.join("codexmate/relay");
     fs::create_dir_all(relay.join("thread-router-migrations")).unwrap();
     fs::write(relay.join("thread-router-migrations/current.json"), b"{}").unwrap();
-    fs::write(relay.join("relay-state-cache.json"), b"synthetic cache").unwrap();
+    fs::write(relay.join("relay-state-cache.json"), br#"{"entries":[{"model":"aimami_relay_deleted"}]}"#).unwrap();
     f.runner.running.store(true, Ordering::SeqCst);
     let reviewed = preview(&f.ctx, "all").unwrap();
     assert!(reviewed.batch.is_some());
