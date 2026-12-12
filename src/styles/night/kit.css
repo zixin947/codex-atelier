@@ -28,7 +28,7 @@
   color: var(--muted);
   text-transform: uppercase;
 }
-.night input[type='checkbox'] {
+.night input[type='checkbox']:not(.day *) {
   accent-color: var(--signal);
 }
 
@@ -385,7 +385,7 @@
   background: var(--positive-wash);
   color: var(--positive);
 }
-.night .n-note > button {
+.night .n-note > button:not(.n-link) {
   flex-shrink: 0;
   width: 22px;
   height: 22px;
@@ -445,4 +445,161 @@
   margin: 0;
   color: var(--ink);
   font-size: 15px;
+}
+
+/* 表单 ----------------------------------------------------------------- */
+
+.night .n-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.night .n-form-field > span small {
+  margin-left: 8px;
+  color: var(--caution);
+  font-size: 11px;
+}
+.night .n-form-field > :is(.n-input, .n-select) {
+  width: 100%;
+}
+.night textarea.n-input {
+  height: auto;
+  min-height: 96px;
+  padding: 9px 10px;
+  font: 12px/1.6 var(--font-data);
+  resize: vertical;
+}
+.night .n-input[type='file'] {
+  height: auto;
+  padding: 6px;
+  color: var(--muted);
+}
+.night .n-input[type='file']::file-selector-button {
+  height: 28px;
+  margin-right: 10px;
+  padding: 0 10px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+}
+.night .n-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.night .n-check input {
+  flex-shrink: 0;
+  margin: 4px 0 0;
+}
+/* 键值对照：弹窗与详情里的只读事实。 */
+.night .n-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 18px;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--hairline);
+  background: var(--inset);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.night .n-facts dt {
+  color: var(--muted);
+}
+.night .n-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* 弹窗：共用 Modal 在深色容器里换成 B 外观，旧页面保持原样 -------------
+   外壳本身挂 .night，旧页面的 .day 套在里面，所以要排除 .day 之内的弹窗。 */
+
+.night .modal:not(.day *) {
+  width: min(620px, calc(100vw - 48px));
+  border: 1px solid var(--rule);
+  border-radius: 0;
+  background:
+    linear-gradient(var(--signal), var(--signal)) left top / 14px 2px no-repeat,
+    linear-gradient(var(--signal), var(--signal)) left top / 2px 14px no-repeat,
+    var(--panel-raised),
+    var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-overlay);
+}
+.night .modal:not(.day *)::backdrop {
+  background: var(--scrim);
+  backdrop-filter: blur(2px);
+}
+.night .modal:not(.day *) .panel-head {
+  min-height: 54px;
+  padding: 12px 14px 12px 22px;
+  border-bottom: 1px solid var(--hairline);
+  background: transparent;
+  font-size: 15px;
+  font-weight: 600;
+}
+.night .modal:not(.day *) .panel-head > span:first-child::before {
+  width: 3px;
+  height: 14px;
+  background: var(--signal);
+}
+.night .modal:not(.day *) .panel-head > .icon-button {
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+}
+.night .modal:not(.day *) .panel-head > .icon-button:hover:not(:disabled) {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+.night .modal-body:not(.day *) {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 22px 22px;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.night .modal-body:not(.day *) h2 {
+  margin: 0;
+  font-size: 17px;
+}
+.night .modal-body:not(.day *) p {
+  margin: 0;
+}
+.night .modal-body:not(.day *) > .muted,
+.night .modal-body:not(.day *) .muted {
+  color: var(--muted);
+  font-size: 12px;
+}
+.night .modal-actions:not(.day *) {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 16px;
+  border-top: 1px solid var(--hairline);
+}
+
+/* 悬停预览面板传送到 body，自身挂 .night 后取深色外观。 */
+.hover-preview-panel.night {
+  border: 1px solid var(--rule);
+  border-radius: 0;
+  background: var(--elevated);
+  color: var(--ink);
+  box-shadow: var(--shadow-overlay);
+  font-family: inherit;
 }

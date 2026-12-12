@@ -65,7 +65,9 @@ function status(credit: ResetCredit) {
         重置卡用于恢复 Codex
         额度。这里仅预览，不会使用或消耗重置卡。数量以接口返回为准，明细可能只包含部分记录。
       </p>
-      <p v-if="error" class="error-state" role="alert">{{ error }} 上次快照已保留。</p>
+      <p v-if="error" class="n-note negative" role="alert">
+        <span>{{ error }} 上次快照已保留。</span>
+      </p>
       <div v-if="credits == null" class="reset-credit-empty">
         <Icon name="ticket" :size="28" />
         <b>{{ count == null ? '尚未取得重置卡信息' : '已获取数量，尚无明细' }}</b>
@@ -113,9 +115,9 @@ function status(credit: ResetCredit) {
         ><span>明细更新：{{ fullDate(summary?.detailsCheckedAt) }}</span>
       </div>
       <div class="modal-actions">
-        <button class="button" :disabled="loading" @click="emit('close')">关闭</button
-        ><button class="button primary" :disabled="loading" @click="emit('refresh')">
-          <Icon name="refresh" :class="{ spinning: loading }" />{{
+        <button class="n-btn" :disabled="loading" @click="emit('close')">关闭</button
+        ><button class="n-btn primary" :disabled="loading" @click="emit('refresh')">
+          <Icon name="refresh" :size="14" :class="{ spinning: loading }" />{{
             loading ? '读取中…' : '刷新详情'
           }}
         </button>

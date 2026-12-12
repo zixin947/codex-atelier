@@ -1316,13 +1316,6 @@ main {
   line-height: 1.8;
   color: var(--muted);
 }
-.account-note {
-  margin: 0 0 16px;
-  padding: 12px;
-  font-size: 12px;
-  line-height: 1.7;
-  color: var(--muted);
-}
 .empty {
   grid-column: 1 / -1;
   padding: 48px 20px;

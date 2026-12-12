@@ -799,18 +799,6 @@
   --positive-wash: #e4e5e0;
   --mint: #e4e5e0;
 }
-[data-theme='endfield']:has(.hud-home) .account-current,
-[data-theme='endfield']:has(.hud-home) .account-plan-plus {
-  background: #fffa001f;
-  border-color: #b8a511;
-  color: #575100;
-}
-[data-theme='endfield']:has(.hud-home) .account-card.current {
-  border-color: var(--ink);
-  box-shadow:
-    inset 0 0 0 1px #fffa00,
-    var(--raised);
-}
 
 /* The workbench placeholder is a full-width bordered paragraph when the local
    engine is not connected: a blank slab under a lone 20px heading. Give the

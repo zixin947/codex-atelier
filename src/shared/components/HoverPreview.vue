@@ -6,6 +6,8 @@ const id = useId()
 const trigger = ref<HTMLButtonElement>()
 const panel = ref<HTMLElement>()
 const open = ref(false)
+// 面板传送到 body，脱离了页面容器；打开时沿用离触发点最近的 .night / .day 容器的深浅。
+const night = ref(false)
 const style = ref({ left: '0px', top: '0px', visibility: 'hidden' as 'hidden' | 'visible' })
 let pinned = false
 let timer: ReturnType<typeof setTimeout> | undefined
@@ -61,6 +63,7 @@ function track(value: boolean) {
 }
 async function show() {
   clearTimeout(timer)
+  night.value = !!trigger.value?.closest('.night, .day')?.classList.contains('night')
   open.value = true
   track(true)
   await nextTick()
@@ -115,6 +118,7 @@ onUnmounted(close)
       ref="panel"
       role="tooltip"
       class="hover-preview-panel"
+      :class="{ night }"
       :style="style"
       @pointerenter="keepOpen"
       @pointerleave="leave"

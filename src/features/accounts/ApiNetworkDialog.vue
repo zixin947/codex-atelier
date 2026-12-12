@@ -110,26 +110,27 @@ onBeforeUnmount(() => {
 <template>
   <Modal title="订阅 API 网络配置" @close="emit('close')">
     <div class="account-network-dialog">
-      <p class="eyebrow">SUBSCRIPTION API / NETWORK</p>
+      <p class="n-label">Subscription API / Network</p>
       <p class="muted">
         仅配置 Atelier 查询订阅元数据的网络代理，不改变 Codex
         额度接口、聊天连接、本地网关或系统代理。
       </p>
-      <label class="account-network-field"
-        >代理模式
-        <select v-model="mode" aria-label="订阅 API 代理模式" :disabled="!!busy">
+      <label class="n-form-field"
+        ><span>代理模式</span>
+        <select v-model="mode" class="n-select" aria-label="订阅 API 代理模式" :disabled="!!busy">
           <option value="system">跟随系统</option>
           <option value="direct">直连（不使用客户端代理）</option>
           <option value="manual">手动代理</option>
         </select>
       </label>
-      <p v-if="mode === 'system'" class="tiny muted">
+      <p v-if="mode === 'system'" class="muted">
         读取已有系统/环境代理；不下载或执行 PAC，只有 PAC 时会提示手动配置。
       </p>
-      <label v-if="mode === 'manual'" class="account-network-field"
-        >代理地址
+      <label v-if="mode === 'manual'" class="n-form-field"
+        ><span>代理地址</span>
         <input
           v-model="address"
+          class="n-input"
           aria-label="订阅 API 代理地址"
           placeholder="http://127.0.0.1:7890"
           autocomplete="off"
@@ -137,13 +138,14 @@ onBeforeUnmount(() => {
           :disabled="busy === 'save'"
         />
       </label>
-      <p v-if="mode === 'manual' && invalid" class="maintenance-warning">
-        请输入 HTTP / HTTPS / SOCKS5 / SOCKS5H 主机和端口；不接受账号密码、路径或查询。
+      <p v-if="mode === 'manual' && invalid" class="n-note caution">
+        <span>请输入 HTTP / HTTPS / SOCKS5 / SOCKS5H 主机和端口；不接受账号密码、路径或查询。</span>
       </p>
-      <div v-if="candidates.length > 1" class="account-network-field">
+      <div v-if="candidates.length > 1" class="n-form-field">
         <label for="network-candidate">检测到的候选</label>
         <select
           id="network-candidate"
+          class="n-select"
           aria-label="代理候选"
           :value="address"
           :disabled="!!busy"
@@ -158,7 +160,7 @@ onBeforeUnmount(() => {
       <div
         v-if="probe"
         role="status"
-        class="inset account-network-result"
+        class="account-network-result"
         :data-result="probe.reachable ? 'reachable' : 'failed'"
       >
         <b>{{ probe.reachable ? '网络收到响应' : '网络测试未通过' }}</b>
@@ -169,20 +171,22 @@ onBeforeUnmount(() => {
           }}</small
         >
       </div>
-      <p class="tiny muted">
+      <p class="muted">
         测试只向固定官方域名发送无令牌请求；收到 401/403 也只说明收到 HTTP
         响应，不代表账号或订阅有效。检测和测试均不会保存设置。
       </p>
-      <p v-if="error" role="alert" class="error-state">{{ error }}</p>
+      <p v-if="error" role="alert" class="n-note negative">
+        <span>{{ error }}</span>
+      </p>
       <div class="modal-actions">
-        <button class="button" :disabled="busy === 'save'" @click="emit('close')">取消</button>
-        <button class="button" :disabled="!!busy" @click="detect">
+        <button class="n-btn" :disabled="busy === 'save'" @click="emit('close')">取消</button>
+        <button class="n-btn" :disabled="!!busy" @click="detect">
           <Icon name="search" :size="14" />{{ busy === 'detect' ? '检测中…' : '一键检测' }}
         </button>
-        <button class="button" :disabled="!!busy || invalid" @click="test">
+        <button class="n-btn" :disabled="!!busy || invalid" @click="test">
           {{ busy === 'test' ? '测试中…' : '测试' }}
         </button>
-        <button class="button primary" :disabled="!!busy || invalid" @click="save">
+        <button class="n-btn primary" :disabled="!!busy || invalid" @click="save">
           {{ busy === 'save' ? '保存中…' : '保存' }}
         </button>
       </div>

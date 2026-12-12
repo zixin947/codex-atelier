@@ -20,7 +20,7 @@ export const router = createRouter({
     { path: '/threads', component: Threads, meta: { night: true } },
     { path: '/desktop-pets', component: DesktopPets },
     { path: '/plugins', component: BehaviorPlugins },
-    { path: '/accounts', component: Accounts },
+    { path: '/accounts', component: Accounts, meta: { night: true } },
     { path: '/accounts/official', component: OfficialAccounts },
     {
       path: '/connections',
