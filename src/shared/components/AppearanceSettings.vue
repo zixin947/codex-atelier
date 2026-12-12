@@ -59,7 +59,7 @@ function toggleStartup() {
           @change="toggleStartup"
         />启动加载动画</label
       >
-      <button type="button" class="button" @click="emit('previewStartup')">预览开屏</button>
+      <button type="button" class="n-btn small" @click="emit('previewStartup')">预览开屏</button>
       <p>每次启动播放一次；可按 Esc 跳过。系统开启“减少动态效果”时自动跳过。</p>
     </div>
     <p class="preference-note" role="status">
@@ -70,7 +70,7 @@ function toggleStartup() {
 <style scoped>
 .appearance-settings {
   min-width: 0;
-  margin: var(--space-4) 0;
+  margin: 0;
   padding: 0;
   border: 0;
 }
@@ -94,7 +94,6 @@ function toggleStartup() {
   margin-top: var(--space-3);
   padding: var(--space-3);
   border: 1px solid var(--hairline);
-  border-radius: var(--radius-control);
   background: var(--inset);
 }
 .startup-options {
@@ -133,12 +132,7 @@ function toggleStartup() {
   width: 14px;
   height: 14px;
   margin: 0;
-  accent-color: var(--ink);
-}
-.startup-options .button {
-  min-height: 28px;
-  padding: 0 10px;
-  font-size: 11px;
+  accent-color: var(--signal);
 }
 .startup-options p,
 .background-options p {
@@ -148,8 +142,10 @@ function toggleStartup() {
   line-height: 1.6;
   color: var(--muted);
 }
+/* 弹窗正文统一把 p 的外边距清零，这里用内边距和上面的分组拉开。 */
 .preference-note {
-  margin: var(--space-3) 0 0;
+  margin: 0;
+  padding-top: var(--space-3);
   font-size: 10px;
   color: var(--muted);
 }

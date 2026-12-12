@@ -84,7 +84,6 @@ small {
 .mono,
 code,
 pre,
-.eyebrow,
 .panel-code {
   font-family: var(--font-mono);
 }
@@ -96,23 +95,6 @@ pre,
 }
 
 /* A technical label: short, mono, no invented telemetry. */
-.eyebrow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  color: var(--muted);
-  margin-bottom: 10px;
-}
-.eyebrow::before {
-  content: '';
-  width: 14px;
-  height: 1px;
-  background: var(--rule);
-  flex-shrink: 0;
-}
 
 .dot {
   display: inline-block;
@@ -594,35 +576,8 @@ main {
 }
 
 /* ==========================================================================
-   Modal, toast, states
+   Diff preview and states (modal and toast live in night/kit.css)
    ========================================================================== */
-
-.modal {
-  width: min(620px, calc(100vw - 48px));
-  max-height: calc(100vh - 64px);
-  padding: 0;
-  overflow: auto;
-  color: var(--ink);
-  background: var(--elevated);
-  border: 1px solid var(--ink);
-  border-radius: var(--radius-panel);
-  box-shadow: var(--shadow-overlay);
-}
-.modal::backdrop {
-  background: var(--scrim);
-}
-.modal .panel-head {
-  background: var(--inset);
-}
-.modal-body {
-  padding: 22px;
-}
-.modal-body h2 {
-  margin: 14px 0 10px;
-}
-.modal-body > .muted {
-  font-size: 12px;
-}
 .diff {
   margin: 16px 0;
   background: var(--inset);
@@ -647,41 +602,7 @@ pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.modal-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  padding-top: 16px;
-  border-top: 1px solid var(--hairline);
-}
 
-.toast {
-  position: fixed;
-  left: 50%;
-  bottom: 46px;
-  z-index: 10;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  max-width: calc(100vw - 40px);
-  padding: 11px 13px;
-  font-size: 12px;
-  color: var(--on-screen);
-  background: var(--screen);
-  border: 1px solid var(--ink);
-  border-radius: var(--radius-control);
-  box-shadow: 3px 3px 0 var(--signal);
-  transform: translateX(-50%);
-}
-.toast > svg {
-  flex-shrink: 0;
-  color: var(--signal);
-}
-.toast .icon-button {
-  width: 20px;
-  height: 20px;
-  color: var(--on-screen);
-}
 .spinning {
   animation: spin 0.8s linear infinite;
 }

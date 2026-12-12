@@ -605,6 +605,9 @@
 
 .night .modal:not(.day *) {
   width: min(620px, calc(100vw - 48px));
+  max-height: calc(100vh - 64px);
+  padding: 0;
+  overflow: auto;
   border: 1px solid var(--rule);
   border-radius: 0;
   background:
@@ -672,6 +675,32 @@
   margin-top: 4px;
   padding-top: 16px;
   border-top: 1px solid var(--hairline);
+}
+
+/* 全局通知：底部居中的深色条，左上黄角标；挂在 App 根部的 .night 容器里。 */
+.night .toast {
+  position: fixed;
+  left: 50%;
+  bottom: 46px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 40px);
+  padding: 6px 6px 6px 14px;
+  border: 1px solid var(--rule);
+  background:
+    linear-gradient(var(--signal), var(--signal)) left top / 10px 2px no-repeat,
+    linear-gradient(var(--signal), var(--signal)) left top / 2px 10px no-repeat,
+    var(--elevated);
+  color: var(--ink);
+  font-size: 13px;
+  box-shadow: var(--shadow-overlay);
+  transform: translateX(-50%);
+}
+.night .toast > svg {
+  flex-shrink: 0;
+  color: var(--signal);
 }
 
 /* 悬停预览面板传送到 body，自身挂 .night 后取深色外观。 */

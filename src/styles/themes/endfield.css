@@ -7,9 +7,3 @@
  * main.css and the feature sheets. This file only carries what is specific to
  * the Endfield skin and not shared with the base reading layer.
  */
-
-/* Inside the dark toast, focus must stay visible against the
-   screen surface, so it uses the signal colour rather than the page focus ink. */
-.toast :is(button, a, input, select, textarea):focus-visible {
-  outline-color: var(--signal);
-}

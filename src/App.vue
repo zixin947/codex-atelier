@@ -119,17 +119,24 @@ async function previewStartup() {
       <span>额度自动刷新已开启</span>
     </footer>
   </div>
-  <div v-if="store.notice" class="toast" role="status">
-    <Icon name="check" />{{ store.notice
-    }}<button class="icon-button" aria-label="关闭通知" @click="store.notice = ''">×</button>
+  <!-- 通知与设置弹窗挂在外壳之外，单独套一层 .night，在环形首页上也用夜航外观。 -->
+  <div class="night shell-overlays">
+    <div v-if="store.notice" class="toast" role="status">
+      <Icon name="check" /><span>{{ store.notice }}</span
+      ><button class="n-btn small icon quiet" aria-label="关闭通知" @click="store.notice = ''">
+        <Icon name="close" />
+      </button>
+    </div>
+    <Modal v-if="settings" title="工作站设置 / PREFERENCES" @close="settings = false"
+      ><p class="n-label">APPEARANCE / PREFERENCES</p>
+      <h2>外观与启动</h2>
+      <AppearanceSettings @preview-startup="previewStartup" />
+      <p class="muted">Codex Atelier · v0.1.0</p>
+      <div class="modal-actions">
+        <button class="n-btn primary" @click="settings = false">完成</button>
+      </div></Modal
+    >
   </div>
-  <Modal v-if="settings" title="工作站设置 / PREFERENCES" @close="settings = false"
-    ><p class="eyebrow">APPEARANCE / PREFERENCES</p>
-    <h2>外观与启动</h2>
-    <AppearanceSettings @preview-startup="previewStartup" />
-    <p class="muted">Codex Atelier · v0.1.0</p>
-    <button class="button primary" @click="settings = false">完成</button></Modal
-  >
 </template>
 
 <style scoped>
@@ -144,6 +151,9 @@ async function previewStartup() {
     linear-gradient(var(--grid-line) 1px, transparent 1px),
     linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
   background-size: 48px 48px;
+}
+.shell-overlays {
+  display: contents;
 }
 main.legacy-sheet {
   margin: 10px 10px 10px 0;
