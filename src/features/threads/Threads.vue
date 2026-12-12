@@ -837,7 +837,7 @@ onMounted(() => {
           <div v-else class="n-empty">选择一条线程查看详情。</div>
         </aside>
       </div>
-      <footer class="statusbar n-num">
+      <footer class="n-statusbar">
         <span><i />{{ catalog.source === 'demo' ? 'DEMO' : 'LOCAL' }} · {{ catalog.database }}</span
         ><span>上下文留在本机，按需读取，不上传</span
         ><span>索引读取 {{ date(catalog.checkedAt) }}</span>

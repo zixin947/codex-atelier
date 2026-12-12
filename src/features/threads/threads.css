@@ -310,24 +310,6 @@
   flex: 1 1 100%;
 }
 
-.threads .statusbar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 18px;
-  color: var(--faint);
-  font-size: 10px;
-  letter-spacing: 0.06em;
-}
-.threads .statusbar i {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: 6px;
-  border-radius: 50%;
-  background: var(--positive);
-  vertical-align: 1px;
-}
-
 @media (max-width: 1100px) {
   .threads .n-panel.detail {
     position: static;

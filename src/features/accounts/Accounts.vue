@@ -1031,7 +1031,7 @@ onUnmounted(() => {
       </article>
     </div>
 
-    <p class="statusbar n-num">
+    <p class="n-statusbar">
       LOCAL · 凭据只保存在 Atelier 独立账号目录 · 切换前预览并备份，读回校验 · 不上传
     </p>
 

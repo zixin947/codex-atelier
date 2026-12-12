@@ -1,0 +1,404 @@
+/* 行为插件（B 方向）。页面挂在 .night 容器里，通用控件来自 styles/night/kit.css。
+   功能样式表先于 kit.css 载入，覆盖 n-* 控件属性时选择器要比 .night .n-x 更具体。 */
+
+.plugins .plugin-scope {
+  align-items: center;
+  gap: 14px;
+  padding: 12px 16px;
+}
+.plugins .plugin-scope b {
+  color: var(--ink);
+  font-size: 13px;
+}
+.plugins .plugin-scope p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+/* 两张插件卡：宽屏并排，窄屏堆叠。 */
+.plugins .behavior-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 520px), 1fr));
+  align-items: start;
+  gap: 16px;
+}
+.plugins .plugin-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--hairline);
+}
+.plugins .plugin-logo {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--rule);
+  color: var(--muted);
+}
+.plugins .plugin-card[data-corner] .plugin-logo {
+  border-color: var(--signal);
+  background: var(--signal-wash);
+  color: var(--signal);
+}
+.plugins .plugin-name h2 {
+  margin: 2px 0 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+.plugins .plugin-body {
+  display: grid;
+  gap: 14px;
+  padding: 16px 20px 20px;
+}
+.plugins .plugin-summary {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.plugins .behavior-description {
+  margin: -6px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+/* 加载开关行 */
+.plugins .plugin-load {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--hairline);
+  background: var(--inset);
+}
+.plugins .plugin-load-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.plugins .plugin-load-copy b {
+  font-size: 13px;
+}
+.plugins .plugin-load-copy small {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.plugins .plugin-operation-result {
+  align-items: center;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.plugins .behavior-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.plugins .behavior-actions .n-label {
+  margin-left: auto;
+}
+
+/* 模式控制：内嵌块，档位为四格单选 ------------------------------------- */
+
+.plugins .plugin-modes {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--hairline);
+  background: var(--inset);
+}
+.plugins .mode-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.plugins .mode-heading h3 {
+  margin: 2px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.plugins .mode-options {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px solid var(--rule);
+}
+.plugins .mode-option {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 0;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  transition: background-color var(--motion-fast) var(--ease);
+}
+.plugins .mode-option + .mode-option {
+  border-left: 1px solid var(--rule);
+}
+.plugins .mode-option b {
+  font: 600 12px var(--font-data);
+  letter-spacing: 0.04em;
+}
+.plugins .mode-option span {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plugins .mode-option:hover:not(:disabled) {
+  background: var(--panel-raised);
+}
+.plugins .mode-option.selected {
+  background: var(--signal);
+  color: var(--on-signal);
+}
+.plugins .mode-option.selected span {
+  color: inherit;
+  opacity: 0.75;
+}
+.plugins .mode-option:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+.plugins .mode-option:focus-visible {
+  position: relative;
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.plugins .mode-field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 12px;
+}
+.plugins .mode-field .n-select {
+  width: 100%;
+}
+.plugins .mode-note,
+.plugins .mode-warning,
+.plugins .mode-error,
+.plugins .mode-receipt {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+}
+.plugins .mode-note {
+  color: var(--muted);
+}
+.plugins .mode-note strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.plugins .mode-warning {
+  color: var(--caution);
+}
+.plugins .mode-error {
+  color: var(--negative);
+  overflow-wrap: anywhere;
+}
+.plugins .mode-receipt {
+  color: var(--positive);
+}
+.plugins .mode-details summary,
+.plugins .hook-details summary {
+  width: fit-content;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.plugins .mode-details summary:hover,
+.plugins .hook-details summary:hover {
+  color: var(--ink);
+}
+.plugins .mode-details[open] summary {
+  margin-bottom: 8px;
+}
+.plugins .mode-details code {
+  display: block;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.plugins .mode-details p {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+.plugins .mode-id-row {
+  display: flex;
+  gap: 8px;
+}
+.plugins .mode-id-row .n-input {
+  flex: 1;
+}
+.plugins .mode-session-meta {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border-left: 2px solid var(--signal);
+  font-size: 11.5px;
+}
+.plugins .mode-session-meta code,
+.plugins .mode-session-meta span {
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plugins .mode-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.plugins .mode-preview-id {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+/* Hook 信任状态与明细 --------------------------------------------------- */
+
+.plugins .behavior-trust {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--hairline);
+  color: var(--muted);
+}
+.plugins .behavior-trust > svg {
+  margin-top: 2px;
+}
+.plugins .behavior-trust b {
+  color: var(--ink);
+  font-size: 13px;
+}
+.plugins .behavior-trust p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.plugins .behavior-trust.trust-ok {
+  border-color: var(--positive-line);
+  background: var(--positive-wash);
+  color: var(--positive);
+}
+.plugins .behavior-trust.trust-review {
+  border-color: var(--caution-line);
+  background: var(--caution-wash);
+  color: var(--caution);
+}
+
+.plugins .hook-list-intro {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.plugins .hook-list ol {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--hairline);
+  list-style: none;
+}
+.plugins .hook-row {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+}
+.plugins .hook-row + .hook-row {
+  border-top: 1px solid var(--hairline);
+}
+.plugins .hook-row-heading {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.plugins .hook-number {
+  color: var(--faint);
+  font-size: 11px;
+}
+.plugins .hook-owner {
+  font-size: 10px;
+}
+.plugins .hook-row h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.plugins .hook-state {
+  color: var(--positive);
+  font-size: 11px;
+}
+.plugins .hook-state.review {
+  color: var(--caution);
+}
+.plugins .hook-event {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding-left: 32px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.plugins .hook-event code {
+  color: var(--ink);
+  font-size: 11px;
+}
+.plugins .hook-details {
+  padding-left: 32px;
+}
+.plugins .hook-details dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 14px;
+  margin: 8px 0 0;
+  font-size: 11.5px;
+}
+.plugins .hook-details dt {
+  color: var(--muted);
+}
+.plugins .hook-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.plugins .hook-details code {
+  font-size: 11px;
+}
+.plugins .hook-details p {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.plugins .hook-command {
+  white-space: pre-wrap;
+}
+
+/* 安装弹窗 */
+.plugins .install-preview {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--hairline);
+  background: var(--inset);
+}
+.plugins .install-preview b {
+  font-size: 13px;
+}
+.plugins .install-preview code {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.plugins .install-preview p {
+  color: var(--muted);
+  font-size: 12px;
+}

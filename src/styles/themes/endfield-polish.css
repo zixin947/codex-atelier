@@ -3,10 +3,6 @@
   background: var(--field-header-veil);
   border-bottom: 1px solid var(--edge);
 }
-[data-theme='endfield'] .page-heading {
-  background: linear-gradient(90deg, var(--field-reading-veil) 55%, transparent);
-  border-radius: var(--field-control-radius);
-}
 [data-theme='endfield'] :is(.button, .topbar select) {
   min-height: var(--field-control-height);
   border-radius: var(--field-control-radius);

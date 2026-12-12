@@ -304,6 +304,7 @@
 
 .night .n-tabs {
   display: flex;
+  flex-direction: row;
   gap: 2px;
   border-bottom: 1px solid var(--hairline);
 }
@@ -311,6 +312,7 @@
   display: inline-flex;
   align-items: center;
   height: 36px;
+  min-height: 36px;
   margin: 0 0 -1px;
   padding: 0 12px;
   border: 0;
@@ -321,6 +323,7 @@
   text-decoration: none;
 }
 .night .n-tabs > :hover {
+  background: transparent;
   color: var(--ink);
 }
 .night .n-tabs > :is([aria-selected='true'], [aria-current='page']) {
@@ -431,6 +434,28 @@
   background: var(--signal-wash);
 }
 
+/* 页脚状态条：数据来源与边界说明，等宽小字，左侧可放一个状态点 <i>。 */
+.night .n-statusbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 4px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline);
+  color: var(--faint);
+  font: 10px/1.6 var(--font-data);
+  letter-spacing: 0.06em;
+}
+.night .n-statusbar i {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--positive);
+  vertical-align: 1px;
+}
+
 .night .n-empty {
   display: grid;
   justify-items: center;
@@ -499,6 +524,61 @@
 .night .n-check input {
   flex-shrink: 0;
   margin: 4px 0 0;
+}
+/* 开关：button[role=switch] 内放 .n-switch-track > i，可在前面放一个状态说明。 */
+.night .n-switch {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.night .n-switch-track {
+  position: relative;
+  width: 40px;
+  height: 22px;
+  border: 1px solid var(--rule);
+  border-radius: 11px;
+  background: var(--inset);
+  transition:
+    background-color var(--motion-fast) var(--ease),
+    border-color var(--motion-fast) var(--ease);
+}
+.night .n-switch-track i {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform var(--motion-fast) var(--ease);
+}
+.night .n-switch:hover:not(:disabled) .n-switch-track {
+  border-color: var(--muted);
+}
+.night .n-switch[aria-checked='true'] {
+  color: var(--ink);
+}
+.night .n-switch[aria-checked='true'] .n-switch-track {
+  border-color: var(--signal);
+  background: var(--signal);
+}
+.night .n-switch[aria-checked='true'] .n-switch-track i {
+  background: var(--on-signal);
+  transform: translateX(18px);
+}
+.night .n-switch:focus-visible {
+  outline: 0;
+}
+.night .n-switch:focus-visible .n-switch-track {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 /* 键值对照：弹窗与详情里的只读事实。 */
 .night .n-facts {

@@ -7,7 +7,6 @@
 | 组件                        | 上游与固定版本                                                                                   | 许可                                   | 在 Atelier 中的用法                                                                        | 许可文本位置                                                                |
 | --------------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
 | magpie 协议与路由核心       | [yetone/magpie](https://github.com/yetone/magpie) `e6f1515`                                      | MIT                                    | 编译为 `atelier-router` 随应用打包；模型与连接、供应商、路由、路由组、网关页使用其原版界面 | `vendor/magpie/LICENSE`；应用包 `licenses/magpie/`                          |
-| magpie 路由展示样式         | 同上                                                                                             | MIT                                    | `src/features/routing/Routing.vue` 移植的路由观测样式                                      | `src/features/routing/vendor/MAGPIE-LICENSE.txt`                            |
 | moejs 及 Unicode 数据       | [MoeForge/moejs](https://github.com/MoeForge/moejs) v0.1.0、CLDR 48.0、Unicode 17.0.0、ICU 78.3  | Apache-2.0；Unicode-3.0                | 经 magpie 编译进 `atelier-router`                                                          | `vendor/magpie/THIRD_PARTY_NOTICES`                                         |
 | atelier-router 其余 Go 模块 | 见下文清单                                                                                       | MIT / BSD / ISC / Apache-2.0           | 编译进 `atelier-router`                                                                    | 各模块源码中的 LICENSE                                                      |
 | EndfieldHUD                 | [DDDuoDuo/EndfieldHUD](https://github.com/DDDuoDuo/EndfieldHUD) `19de06a`                        | MIT                                    | Swift 渲染器编译为 macOS 原生环形 HUD；令牌与动效改写为 Vue / CSS                          | `vendor/endfield-native/LICENSE`；`public/licenses/EndfieldHUD.txt`         |
@@ -27,7 +26,7 @@
 
 ### 路由展示
 
-直接移植 `internal/gui/assets/plugins/routing/routing.css` 的 stage、候选列表、计数及尝试日志样式片段，保留原注释；`client.js` 中对应 DOM 结构和交互适配为 `src/features/routing/Routing.vue`。移植范围限路由观测页面，配色改接 Atelier 令牌，品牌改为 Atelier。当前「路由」导航使用上一节的 magpie 原版界面，`Routing.vue` 保留并由 `tests/routing.test.ts` 覆盖。MIT 许可全文保留在 `src/features/routing/vendor/MAGPIE-LICENSE.txt`。
+曾移植 `internal/gui/assets/plugins/routing/routing.css` 片段的 `Routing.vue` 未接入导航，已删除，连同其许可副本；「路由」导航始终使用上一节的 magpie 原版界面。
 
 ### atelier-router 链接的 Go 模块
 

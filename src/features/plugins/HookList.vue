@@ -41,9 +41,9 @@ function eventCode(event: string) {
     <ol>
       <li v-for="(hook, index) in hooks" :key="hook.key ?? index" class="hook-row">
         <div class="hook-row-heading">
-          <span class="hook-number mono">{{ String(index + 1).padStart(2, '0') }}</span>
+          <span class="hook-number n-num">{{ String(index + 1).padStart(2, '0') }}</span>
           <div>
-            <span class="hook-owner">{{ pluginName }}</span>
+            <span class="hook-owner n-label">{{ pluginName }}</span>
             <h3>{{ eventLabel(hook.eventName) }}</h3>
           </div>
           <span

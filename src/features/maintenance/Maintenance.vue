@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Icon from '../../shared/components/Icon.vue'
 import Modal from '../../shared/components/Modal.vue'
 import DiagnosticDialog from './DiagnosticDialog.vue'
+import PageHeader from '../../shared/night/PageHeader.vue'
 import { maintenanceService } from '../../services/maintenance'
 import type {
   DiagnosticBundle,
@@ -298,20 +299,27 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="mnt-page" aria-labelledby="maintenance-title">
-    <header class="mnt-head">
-      <h1 id="maintenance-title">维护工具</h1>
-      <p>先运行系统诊断；诊断包与低频的清理、重建、进程操作收纳在各自折叠区。</p>
-      <span v-if="snapshot?.mode === 'demo'" class="mnt-demo">演示数据 · 不连接本机</span>
-    </header>
+  <section class="n-page maintenance mnt-page">
+    <PageHeader
+      sector="11"
+      path="LOCAL / MAINTENANCE"
+      title="维护工具"
+      en="MAINTENANCE"
+      description="先运行系统诊断；诊断包与低频的清理、重建、进程操作收纳在各自折叠区。"
+    >
+      <span v-if="snapshot?.mode === 'demo'" class="n-tag caution mnt-demo"
+        >演示数据 · 不连接本机</span
+      >
+    </PageHeader>
 
-    <p v-if="loadError" class="mnt-error" role="alert">
-      {{ loadError }}<button type="button" class="mnt-text-button" @click="load">重试</button>
+    <p v-if="loadError" class="n-note negative mnt-error" role="alert">
+      <span>{{ loadError }}</span
+      ><button type="button" class="n-link mnt-text-button" @click="load">重试</button>
     </p>
 
-    <div class="mnt-card mnt-feature">
-      <article :data-row="diagnoseRow.key" class="mnt-row">
-        <Icon :name="diagnoseRow.icon" :size="18" class="mnt-row-icon" />
+    <div class="n-panel mnt-card mnt-feature" data-corner="tl">
+      <article :data-row="diagnoseRow.key" class="mnt-row mnt-hero">
+        <span class="mnt-row-icon"><Icon :name="diagnoseRow.icon" :size="20" /></span>
         <div class="mnt-row-copy">
           <h2>{{ diagnoseRow.title }}</h2>
           <p>{{ diagnoseRow.description }}</p>
@@ -320,19 +328,21 @@ onBeforeUnmount(() => {
         </div>
         <button
           type="button"
-          class="mnt-action mnt-action-primary"
+          class="n-btn primary mnt-action mnt-action-primary"
           :disabled="locked || (busy !== null && busy !== 'diagnose')"
           :aria-busy="busy === 'diagnose'"
           @click="run(diagnoseRow)"
         >
-          <Icon v-if="busy === 'diagnose'" name="refresh" :size="13" class="mnt-spin" />{{
-            busy === 'diagnose' ? (diagnoseRow.busy ?? '处理中...') : diagnoseRow.action
-          }}
+          <Icon
+            :name="busy === 'diagnose' ? 'refresh' : diagnoseRow.icon"
+            :size="14"
+            :class="{ spinning: busy === 'diagnose' }"
+          />{{ busy === 'diagnose' ? (diagnoseRow.busy ?? '处理中...') : diagnoseRow.action }}
         </button>
       </article>
 
       <article :data-row="imageRow.key" class="mnt-row">
-        <Icon :name="imageRow.icon" :size="18" class="mnt-row-icon" />
+        <span class="mnt-row-icon"><Icon :name="imageRow.icon" :size="18" /></span>
         <div class="mnt-row-copy">
           <h2>{{ imageRow.title }}</h2>
           <p>{{ imageRow.description }}</p>
@@ -341,81 +351,89 @@ onBeforeUnmount(() => {
         </div>
         <button
           type="button"
-          class="mnt-switch"
+          class="n-switch mnt-switch"
           role="switch"
           :aria-checked="imageOn"
           :aria-label="imageRow.title"
           :disabled="locked"
           @click="run(imageRow)"
         >
-          <span class="mnt-switch-track"><i /></span>
-          <small>{{ !settings ? '未读取' : imageOn ? '正在过滤' : '允许透传' }}</small>
+          <small>{{ !settings ? '未读取' : imageOn ? '正在过滤' : '允许透传' }}</small
+          ><span class="n-switch-track"><i /></span>
         </button>
       </article>
     </div>
 
-    <details class="mnt-fold" data-section="package">
-      <summary>
-        <Icon name="download" :size="16" />诊断包
-        <small>导出或发送脱敏诊断信息</small>
-      </summary>
-      <div class="mnt-card">
-        <article v-for="row in packageRows" :key="row.key" :data-row="row.key" class="mnt-row">
-          <Icon :name="row.icon" :size="18" class="mnt-row-icon" />
-          <div class="mnt-row-copy">
-            <h2>{{ row.title }}</h2>
-            <p>{{ row.description }}</p>
-            <p v-if="results[row.key]" class="mnt-row-result">{{ results[row.key] }}</p>
-            <p v-if="errors[row.key]" class="mnt-row-error" role="alert">{{ errors[row.key] }}</p>
-          </div>
-          <button
-            type="button"
-            class="mnt-action"
-            :disabled="locked || (busy !== null && busy !== row.key)"
-            :aria-busy="busy === row.key"
-            @click="run(row)"
+    <div class="mnt-folds">
+      <details class="n-panel mnt-fold" data-section="package">
+        <summary>
+          <Icon name="download" :size="16" /><span class="mnt-fold-title"
+            >诊断包<small>导出或发送脱敏诊断信息</small></span
           >
-            <Icon v-if="busy === row.key" name="refresh" :size="13" class="mnt-spin" />{{
-              busy === row.key ? (row.busy ?? '处理中...') : row.action
-            }}
-          </button>
-        </article>
-      </div>
-    </details>
+        </summary>
+        <div class="mnt-card">
+          <article v-for="row in packageRows" :key="row.key" :data-row="row.key" class="mnt-row">
+            <span class="mnt-row-icon"><Icon :name="row.icon" :size="16" /></span>
+            <div class="mnt-row-copy">
+              <h2>{{ row.title }}</h2>
+              <p>{{ row.description }}</p>
+              <p v-if="results[row.key]" class="mnt-row-result">{{ results[row.key] }}</p>
+              <p v-if="errors[row.key]" class="mnt-row-error" role="alert">
+                {{ errors[row.key] }}
+              </p>
+            </div>
+            <button
+              type="button"
+              class="n-btn mnt-action"
+              :disabled="locked || (busy !== null && busy !== row.key)"
+              :aria-busy="busy === row.key"
+              @click="run(row)"
+            >
+              <Icon v-if="busy === row.key" name="refresh" :size="13" class="spinning" />{{
+                busy === row.key ? (row.busy ?? '处理中...') : row.action
+              }}
+            </button>
+          </article>
+        </div>
+      </details>
 
-    <details class="mnt-fold" data-section="advanced">
-      <summary>
-        <Icon name="settings" :size="16" />高级维护
-        <small>低频：清理、重建与进程操作</small>
-      </summary>
-      <div class="mnt-card">
-        <article v-for="row in advancedRows" :key="row.key" :data-row="row.key" class="mnt-row">
-          <Icon :name="row.icon" :size="18" class="mnt-row-icon" />
-          <div class="mnt-row-copy">
-            <h2>{{ row.title }}</h2>
-            <p>{{ row.description }}</p>
-            <p v-if="results[row.key]" class="mnt-row-result">{{ results[row.key] }}</p>
-            <p v-if="errors[row.key]" class="mnt-row-error" role="alert">{{ errors[row.key] }}</p>
-          </div>
-          <button
-            type="button"
-            class="mnt-action"
-            :class="{ 'mnt-action-danger': row.key === 'forceKill' }"
-            :disabled="locked || (busy !== null && busy !== row.key)"
-            :aria-busy="busy === row.key"
-            @click="run(row)"
+      <details class="n-panel mnt-fold" data-section="advanced">
+        <summary>
+          <Icon name="settings" :size="16" /><span class="mnt-fold-title"
+            >高级维护<small>低频：清理、重建与进程操作</small></span
           >
-            <Icon v-if="busy === row.key" name="refresh" :size="13" class="mnt-spin" />{{
-              busy === row.key ? (row.busy ?? '处理中...') : row.action
-            }}
-          </button>
-        </article>
-      </div>
-    </details>
+        </summary>
+        <div class="mnt-card">
+          <article v-for="row in advancedRows" :key="row.key" :data-row="row.key" class="mnt-row">
+            <span class="mnt-row-icon"><Icon :name="row.icon" :size="16" /></span>
+            <div class="mnt-row-copy">
+              <h2>{{ row.title }}</h2>
+              <p>{{ row.description }}</p>
+              <p v-if="results[row.key]" class="mnt-row-result">{{ results[row.key] }}</p>
+              <p v-if="errors[row.key]" class="mnt-row-error" role="alert">
+                {{ errors[row.key] }}
+              </p>
+            </div>
+            <button
+              type="button"
+              class="n-btn mnt-action"
+              :class="{ 'caution mnt-action-danger': row.key === 'forceKill' }"
+              :disabled="locked || (busy !== null && busy !== row.key)"
+              :aria-busy="busy === row.key"
+              @click="run(row)"
+            >
+              <Icon v-if="busy === row.key" name="refresh" :size="13" class="spinning" />{{
+                busy === row.key ? (row.busy ?? '处理中...') : row.action
+              }}
+            </button>
+          </article>
+        </div>
+      </details>
+    </div>
 
-    <p class="mnt-foot">
-      ATELIER / MAINTENANCE<span v-if="snapshot"
-        >{{ snapshot.platform }} · {{ snapshot.version }}</span
+    <p class="n-statusbar mnt-foot">
+      ATELIER / MAINTENANCE<template v-if="snapshot">
+        · {{ snapshot.platform }} {{ snapshot.arch }} · {{ snapshot.version }}</template
       >
     </p>
 
@@ -427,12 +445,14 @@ onBeforeUnmount(() => {
     >
       <div class="mnt-confirm">
         <h2>{{ confirmRow.confirm }}</h2>
-        <p>{{ confirmRow.confirmText }}</p>
-        <div class="mnt-dialog-footer">
-          <button type="button" class="mnt-text-button" @click="confirmRow = null">取消</button>
+        <p class="muted">{{ confirmRow.confirmText }}</p>
+        <div class="modal-actions mnt-dialog-footer">
+          <button type="button" class="n-btn mnt-text-button" @click="confirmRow = null">
+            取消
+          </button>
           <button
             type="button"
-            class="mnt-primary-button"
+            class="n-btn primary mnt-primary-button"
             :disabled="!!busy"
             @click="perform(confirmRow.key)"
           >
@@ -449,28 +469,35 @@ onBeforeUnmount(() => {
       @close="sendOpen = false"
     >
       <div class="mnt-send">
-        <p class="mnt-dialog-desc">可以补充问题现象、发生时间和操作步骤，便于快速定位。</p>
+        <p class="muted mnt-dialog-desc">可以补充问题现象、发生时间和操作步骤，便于快速定位。</p>
         <textarea
           v-model="userNote"
-          class="mnt-textarea"
+          class="n-input mnt-textarea"
           rows="4"
+          aria-label="问题描述"
           placeholder="例如：开启路由后关闭失败，发生于刚才重启 ChatGPT 之后…"
         />
-        <label class="mnt-field">
+        <label class="n-form-field mnt-field">
           <span>接收地址</span>
-          <input v-model="endpoint" type="url" placeholder="https://" />
+          <input v-model="endpoint" class="n-input" type="url" placeholder="https://" />
         </label>
-        <p class="mnt-hint">发送内容经过脱敏，不包含 Prompt、Token、API Key、Cookie 或完整对话。</p>
-        <label class="mnt-check">
+        <p class="muted mnt-hint">
+          发送内容经过脱敏，不包含 Prompt、Token、API Key、Cookie 或完整对话。
+        </p>
+        <label class="n-check mnt-check">
           <input v-model="sendAccepted" type="checkbox" />
           <span>我确认向上述地址发送脱敏诊断包。</span>
         </label>
-        <p v-if="sendError" class="mnt-error" role="alert">{{ sendError }}</p>
-        <div class="mnt-dialog-footer">
-          <button type="button" class="mnt-text-button" @click="sendOpen = false">取消</button>
+        <p v-if="sendError" class="n-note negative mnt-error" role="alert">
+          <span>{{ sendError }}</span>
+        </p>
+        <div class="modal-actions mnt-dialog-footer">
+          <button type="button" class="n-btn mnt-text-button" @click="sendOpen = false">
+            取消
+          </button>
           <button
             type="button"
-            class="mnt-primary-button"
+            class="n-btn primary mnt-primary-button"
             :disabled="!endpointValid || !sendAccepted || !!busy"
             @click="send"
           >

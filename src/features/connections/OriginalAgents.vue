@@ -18,11 +18,14 @@ const props = withDefaults(
     view?: string
     title?: string
     usageTab?: 'usage' | 'requests' | 'sessions' | 'context'
+    /* 迁移到深色画布的页面由外层页头显示标题，这里不再重复。 */
+    showTitle?: boolean
   }>(),
   {
     running: false,
     view: 'agents',
     title: 'Agent 接入与模型选择',
+    showTitle: true,
   },
 )
 const url = ref(''),
@@ -40,7 +43,8 @@ async function loadAddress() {
     address.searchParams.set('atelierUsage', 'chatgpt')
     address.searchParams.set('tab', props.usageTab || 'usage')
   }
-  address.searchParams.set('atelierStyle', 'endfield')
+  // 路由页保留浅色蓝图皮肤；其余页面叠加夜航舱室深色配色（见 native-night.css）。
+  address.searchParams.set('atelierStyle', props.view === 'routing' ? 'endfield' : 'night')
   if (!alive) return
   url.value = address.toString()
 }
@@ -95,7 +99,7 @@ onUnmounted(() => {
 
 <template>
   <section class="original-agents">
-    <h2>{{ title }}</h2>
+    <h2 v-if="showTitle">{{ title }}</h2>
     <p v-if="view === 'usage'" class="usage-scope">
       仅统计 ChatGPT 账号记录；无法确认账号来源的历史不会按模型名称推断。
     </p>
@@ -139,5 +143,36 @@ onUnmounted(() => {
   border: 1px solid var(--border);
   border-radius: 12px;
   background: white;
+}
+</style>
+
+<style>
+/* 深色画布上的页面（路由页仍在浅色旧版容器里，不受影响）。 */
+.workstation.night main:not(.legacy-sheet) .original-agents {
+  margin-bottom: 0;
+}
+.workstation.night main:not(.legacy-sheet) .original-agents p {
+  padding: 10px 12px;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+}
+.workstation.night main:not(.legacy-sheet) .original-agents .usage-scope {
+  padding: 0 0 10px;
+  border: 0;
+  background: none;
+}
+.workstation.night main:not(.legacy-sheet) .original-agents .original-error {
+  border-color: var(--negative-line);
+  background: var(--negative-wash);
+  color: var(--negative);
+}
+.workstation.night main:not(.legacy-sheet) .original-agents iframe {
+  display: block;
+  height: max(640px, calc(100vh - 210px));
+  border: 1px solid var(--hairline);
+  border-radius: 0;
+  background: var(--canvas);
 }
 </style>

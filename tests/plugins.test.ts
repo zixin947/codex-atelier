@@ -284,7 +284,7 @@ describe('real plugin controls', () => {
       trusted: 2,
       modified: 1,
     }
-    await wrapper.get('.page-heading .button').trigger('click')
+    await wrapper.get('.plugin-refresh').trigger('click')
     await flushPromises()
     expect(service.status).toHaveBeenCalledTimes(2)
     expect(trust().text()).toContain('定义已变化')
@@ -354,7 +354,7 @@ describe('real plugin controls', () => {
     expect(wrapper.get('[aria-label="Ponytail 插件加载"]').attributes('aria-checked')).toBe('true')
     expect(wrapper.get('.plugin-operation-result.failed').text()).toContain('操作未确认成功')
     expect(service.status).toHaveBeenCalledTimes(2)
-    await wrapper.get('.plugin-operation-result.failed .button').trigger('click')
+    await wrapper.get('.plugin-operation-result.failed button').trigger('click')
     await flushPromises()
     expect(service.status).toHaveBeenCalledTimes(3)
     expect(wrapper.find('.plugin-operation-result.failed').exists()).toBe(false)
@@ -381,7 +381,7 @@ describe('real plugin controls', () => {
     const wrapper = mount(BehaviorPlugins, { props: { service } })
     await flushPromises()
     expect(wrapper.get('[aria-label="Ponytail 插件加载"]').attributes('disabled')).toBeDefined()
-    await wrapper.findAll('.behavior-actions .button')[1]!.trigger('click')
+    await wrapper.findAll('.behavior-actions button')[1]!.trigger('click')
     await flushPromises()
     expect(service.rollback).toHaveBeenCalledWith('stop-that-shit', 'v1')
     wrapper.unmount()

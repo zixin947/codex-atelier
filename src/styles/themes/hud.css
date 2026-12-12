@@ -108,13 +108,6 @@
 .hud-workbench-tabs a.active::before {
   display: none;
 }
-[data-theme='endfield']:has(.hud-home) .page-heading {
-  border-bottom: 1px solid #8a8b86;
-  padding-bottom: 16px;
-}
-[data-theme='endfield']:has(.hud-home) .page-heading .eyebrow {
-  color: #575e55;
-}
 [data-theme='endfield']:has(.hud-home) .panel {
   background: #ecede8;
   border-color: #b3b4af;
@@ -862,28 +855,6 @@
   border-color: #a8a9a4;
   color: #6c6d68;
   box-shadow: none;
-}
-
-/* 终末地 sets --radius: 0 for its cut-corner grammar; several feature sheets
-   hard-code 8-20px pill and card radii that predate that rule. Keep the shell
-   rectangular and let only真控件 (switch track) stay pill-shaped. */
-[data-theme='endfield']:has(.hud-home)
-  :is(
-    .thread-segments,
-    .thread-segments button,
-    .thread-detail-tags span,
-    .thread-welcome,
-    .routing-history,
-    .routing-request,
-    .mnt-card,
-    .mnt-action,
-    .mnt-error,
-    .mnt-primary-button,
-    .mnt-item,
-    .mnt-log,
-    .mnt-field input
-  ) {
-  border-radius: 2px;
 }
 
 @media (forced-colors: active) {

@@ -1,0 +1,281 @@
+/* 官方授权账号（B 方向）。页面挂在 .night 容器里，通用控件来自 styles/night/kit.css。 */
+
+.official .overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(280px, 1fr);
+  gap: 16px;
+}
+.official .directory {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+}
+.official .directory-head,
+.official .directory-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 20px;
+}
+.official .directory-head {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--hairline);
+}
+.official .directory-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.official .directory-status i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+.official .directory-status.live i {
+  background: var(--positive);
+}
+.official .directory-body {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: end;
+  gap: 28px;
+  padding: 20px;
+}
+.official .directory-count {
+  display: block;
+  margin: 6px 0 2px;
+  color: var(--signal);
+  font-size: 54px;
+  line-height: 1;
+}
+.official .directory-side b {
+  font-size: 14px;
+}
+.official .directory-side p {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.official .directory-foot {
+  border-top: 1px solid var(--hairline);
+  font-size: 13px;
+}
+.official .directory-foot b {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.official .directory-foot .n-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+.official .usage {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 10px;
+  padding: 18px 20px;
+}
+.official .usage h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+.official .usage p:not(.n-label) {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.official .usage .n-btn {
+  margin-top: 4px;
+  text-decoration: none;
+}
+
+.official .pending-strip {
+  align-items: center;
+}
+.official .pending-strip b {
+  color: var(--ink);
+  font-size: 13px;
+}
+.official .pending-strip p {
+  margin: 2px 0 0;
+  font-size: 12px;
+}
+
+.official .section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+}
+.official .section-head h2 {
+  margin: 2px 0 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+.official .search {
+  width: min(100%, 300px);
+}
+.official .empty-start {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+}
+.official .empty-start h3 {
+  margin: 4px 0 0;
+  color: var(--ink);
+  font-size: 15px;
+}
+.official .empty-start p {
+  margin: 0 0 6px;
+  line-height: 1.7;
+}
+
+/* 账号卡 */
+.official .cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  gap: 16px;
+}
+.official .card {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  padding: 16px 18px;
+}
+.official .card-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.official .card-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--rule);
+  color: var(--muted);
+}
+.official .card[data-corner] .card-icon {
+  border-color: var(--signal);
+  background: var(--signal-wash);
+  color: var(--signal);
+}
+.official .card-name h3,
+.official .card-name p {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.official .card-name h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+.official .card-name p {
+  color: var(--muted);
+  font-size: 12px;
+}
+.official .card-route {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.official .card-usage {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+  border: 1px solid var(--hairline);
+  background: var(--inset);
+}
+.official .card-usage > div {
+  padding: 8px 10px;
+}
+.official .card-usage > div + div {
+  border-left: 1px solid var(--hairline);
+}
+.official .card-usage dt {
+  color: var(--muted);
+  font-size: 11px;
+}
+.official .card-usage dd {
+  margin: 2px 0 0;
+  font-size: 15px;
+}
+.official .card-note,
+.official .card-error {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.official .card-note {
+  color: var(--caution);
+}
+.official .card-error {
+  color: var(--negative);
+  overflow-wrap: anywhere;
+}
+.official .card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.official .card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+  font-size: 12px;
+}
+.official .pool {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+}
+.official .card-links {
+  display: flex;
+  gap: 14px;
+  color: var(--muted);
+}
+
+/* 弹窗内容 */
+.official .login-progress {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--hairline);
+  background: var(--inset);
+}
+.official .login-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.official .form-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 140px;
+  gap: 12px;
+}
+
+@media (max-width: 1100px) {
+  .official .overview {
+    grid-template-columns: 1fr;
+  }
+}

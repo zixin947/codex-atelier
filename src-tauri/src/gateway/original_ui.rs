@@ -74,7 +74,11 @@ async fn forward(
             .is_some_and(|value| value == "null");
     let styled = request.uri().path() == "/"
         && url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
-            .any(|(key, value)| key == "atelierStyle" && value == "endfield");
+            .any(|(key, value)| key == "atelierStyle" && (value == "endfield" || value == "night"));
+    // 夜航舱室深色皮肤：在原有皮肤之上只换配色变量；路由页仍用 endfield 浅色蓝图。
+    let night = styled
+        && url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
+            .any(|(key, value)| key == "atelierStyle" && value == "night");
     let blueprint = styled
         && url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).any(|(k,v)| k == "view" && v == "routing")
         && !url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).any(|(k,v)| k == "atelierBlueprint" && v == "off");
@@ -228,6 +232,11 @@ async fn forward(
                 "../../../src/features/connections/native-routing.css"
             ));
         }
+        if night {
+            css.push_str(include_str!(
+                "../../../src/features/connections/native-night.css"
+            ));
+        }
         if content_only {
             css.push_str(include_str!(
                 "../../../src/features/connections/native-content.css"
@@ -347,6 +356,12 @@ mod tests {
         assert!(html.find("const brand =").unwrap() < html.find("<script src=\"start.js").unwrap());
         assert!(html.contains("<body><main>original-layout</main></body>"));
         assert_eq!(response.headers()["cache-control"], "no-store");
+        assert!(!html.contains("--accent: #fffa00"));
+        let night = forward(&client, &address, Request::builder().uri("magpie://localhost/?view=groups&atelierStyle=night&atelierContent=1").body(vec![]).unwrap()).await.unwrap();
+        let night = String::from_utf8(night.body().clone()).unwrap();
+        assert!(night.contains("<style id=\"atelier-skin\">"));
+        assert!(night.find("--accent: #59651f").unwrap() < night.find("--accent: #fffa00").unwrap());
+        assert!(night.contains("<body><main>original-layout</main></body>"));
         let live = forward(&client, &address, Request::builder().uri("magpie://localhost/?view=routing&atelierStyle=endfield").body(vec![]).unwrap()).await.unwrap();
         let live = String::from_utf8(live.body().clone()).unwrap();
         assert!(live.contains("window.ATELIER_LIVE=true"));

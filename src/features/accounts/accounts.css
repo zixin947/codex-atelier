@@ -804,10 +804,3 @@
   color: var(--faint);
   font: 11px var(--font-data);
 }
-
-.accounts .statusbar {
-  margin: 4px 0 0;
-  color: var(--faint);
-  font-size: 11px;
-  letter-spacing: 0.04em;
-}

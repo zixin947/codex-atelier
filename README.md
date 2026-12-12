@@ -197,13 +197,13 @@ src/
 ├── app/                 路由与应用状态
 ├── features/            工作台、扩展、诊断与规划页
 ├── shared/components/   图标、面板和弹窗
-├── services/            可替换的 Mock adapter
-├── types/               服务与配置事务契约
+├── services/            各页面的本机服务封装（浏览器下返回只读预览）
+├── types/               服务数据类型
 └── styles/
     ├── tokens/          颜色、字体、间距、材质、尺寸与动效
     └── themes/          可切换皮肤与背景样式
 src-tauri/               Rust 窗口与受限插件管理接口
-tests/                   关键原型交互测试
+tests/                   页面交互与服务契约测试
 ```
 
 | 资料                                    | 内容                                 |
@@ -212,8 +212,6 @@ tests/                   关键原型交互测试
 | [验收记录](docs/verification.md)        | 已执行的检查、原生验证与未验证项     |
 | [设计令牌](src/styles/tokens/theme.css) | 机壳、面板、屏幕、字体和控件基础规范 |
 | [野外终端皮肤](docs/endfield-theme.md)  | 令牌、切换、截图、来源与验证边界     |
-| [Mock 服务](src/services/mock.ts)       | 示例扩展、检查、备份和变更预览       |
-| [事务契约](src/types/atelier.ts)        | 未来真实配置修改必须保留的流程边界   |
 
 ### 验证命令
 

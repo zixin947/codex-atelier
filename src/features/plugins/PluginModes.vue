@@ -214,18 +214,19 @@ onUnmounted(() => {
 
 <template>
   <section
-    class="plugin-modes inset"
+    class="plugin-modes"
     :aria-label="pluginId === 'ponytail' ? 'Ponytail 模式控制' : 'STS 模式控制'"
   >
     <div class="mode-heading">
       <div>
-        <p class="eyebrow">
+        <p class="n-label">
           {{ pluginId === 'ponytail' ? 'DEFAULT INTENSITY' : 'SESSION CONTRACT' }}
         </p>
         <h3>{{ pluginId === 'ponytail' ? '新对话默认档位' : '指定对话的任务模式' }}</h3>
       </div>
       <button
-        class="icon-button"
+        type="button"
+        class="n-btn small icon"
         :disabled="blocked"
         :aria-label="pluginId === 'ponytail' ? '刷新 Ponytail 模式' : '刷新 STS 对话'"
         @click="refresh"
@@ -247,6 +248,7 @@ onUnmounted(() => {
         <button
           v-for="option in ponyModes"
           :key="option.id"
+          type="button"
           class="mode-option"
           :class="{ selected: ponyDraft === option.id }"
           role="radio"
@@ -280,10 +282,11 @@ onUnmounted(() => {
       </details>
     </template>
     <template v-else-if="pluginId === 'stop-that-shit' && installed">
-      <label class="mode-field"
+      <label class="n-form-field mode-field"
         ><span>目标对话</span
         ><select
           v-model="selectedId"
+          class="n-select"
           :disabled="blocked || !sessions.length"
           aria-label="STS 目标对话"
         >
@@ -306,10 +309,16 @@ onUnmounted(() => {
         <div class="mode-id-row">
           <input
             v-model="manualId"
+            class="n-input"
             :disabled="blocked"
             aria-label="STS 对话 ID"
             placeholder="完整对话 UUID"
-          /><button class="button" :disabled="blocked || !manualId.trim()" @click="readById">
+          /><button
+            type="button"
+            class="n-btn"
+            :disabled="blocked || !manualId.trim()"
+            @click="readById"
+          >
             读取
           </button>
         </div>
@@ -320,9 +329,14 @@ onUnmounted(() => {
         ><b>已保存：{{ selected.mode }} / {{ selected.level }}</b>
       </div>
       <div class="mode-field-grid">
-        <label class="mode-field"
+        <label class="n-form-field mode-field"
           ><span>任务模式</span
-          ><select v-model="task" :disabled="blocked || !selected" aria-label="STS 任务模式">
+          ><select
+            v-model="task"
+            class="n-select"
+            :disabled="blocked || !selected"
+            aria-label="STS 任务模式"
+          >
             <option
               v-for="item in tasks"
               :key="item.id"
@@ -332,17 +346,23 @@ onUnmounted(() => {
               {{ item.label }}
             </option>
           </select></label
-        ><label class="mode-field"
+        ><label class="n-form-field mode-field"
           ><span>控制等级</span
-          ><select v-model="level" :disabled="blocked || !selected" aria-label="STS 控制等级">
+          ><select
+            v-model="level"
+            class="n-select"
+            :disabled="blocked || !selected"
+            aria-label="STS 控制等级"
+          >
             <option v-for="item in levels" :key="item.id" :value="item.id">{{ item.label }}</option>
           </select></label
         >
       </div>
-      <label v-if="level === 'lock'" class="mode-field"
+      <label v-if="level === 'lock'" class="n-form-field mode-field"
         ><span>文件边界 · 每行一个路径，可用目录/**</span
         ><textarea
           v-model="paths"
+          class="n-input"
           :disabled="blocked || !selected"
           aria-label="STS 文件边界"
           rows="3"
@@ -369,12 +389,18 @@ onUnmounted(() => {
     <p v-if="receipt" class="mode-receipt" role="status">{{ receipt }}</p>
     <div v-if="pony || selected" class="mode-actions">
       <button
-        class="button primary"
+        type="button"
+        class="n-btn primary"
         :disabled="blocked || invalid || !changed"
         @click="preview = 'save'"
       >
         {{ busy ? '正在保存并读回…' : '预览并保存模式' }}</button
-      ><button class="button" :disabled="blocked || !canRollback" @click="preview = 'rollback'">
+      ><button
+        type="button"
+        class="n-btn"
+        :disabled="blocked || !canRollback"
+        @click="preview = 'rollback'"
+      >
         回退上次模式
       </button>
     </div>
@@ -383,7 +409,7 @@ onUnmounted(() => {
       :title="preview === 'save' ? '确认模式变化' : '回退上次模式'"
       @close="!busy && (preview = null)"
     >
-      <p class="eyebrow">
+      <p class="n-label">
         {{
           pluginId === 'ponytail' ? 'PONYTAIL / NEW CONVERSATIONS' : 'STS / SELECTED CONVERSATION'
         }}
@@ -415,8 +441,8 @@ onUnmounted(() => {
       >
       <p v-if="error" class="mode-error" role="alert">{{ error }}</p>
       <div class="modal-actions">
-        <button class="button" :disabled="busy" @click="preview = null">取消</button
-        ><button class="button primary" :disabled="busy" @click="commit">
+        <button type="button" class="n-btn" :disabled="busy" @click="preview = null">取消</button
+        ><button type="button" class="n-btn primary" :disabled="busy" @click="commit">
           {{ busy ? '保存中…' : preview === 'save' ? '确认保存模式' : '确认回退模式' }}
         </button>
       </div>

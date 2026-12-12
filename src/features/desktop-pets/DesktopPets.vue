@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import Icon from '../../shared/components/Icon.vue'
+import PageHeader from '../../shared/night/PageHeader.vue'
 const native = isTauri()
 const state = ref<{ version: string; installed: boolean; running: boolean } | null>(null)
 const busy = ref('')
@@ -45,70 +46,88 @@ async function run(action: string) {
     busy.value = ''
   }
 }
+const stateLabel = computed(() =>
+  !native
+    ? '请在桌面应用中管理'
+    : !state.value
+      ? '正在读取状态'
+      : state.value.running
+        ? '运行中'
+        : state.value.installed
+          ? '已停止'
+          : '未安装',
+)
 onMounted(() => {
   if (native) void run('status')
 })
 </script>
 <template>
-  <div class="page desktop-pets">
-    <div class="page-heading">
-      <div>
-        <p class="eyebrow">WORKSPACE / DESKTOP PETS</p>
-        <h1>桌宠<span class="heading-dot">.</span></h1>
+  <section class="n-page desktop-pets">
+    <PageHeader
+      sector="10"
+      path="WORKSPACE / DESKTOP PETS"
+      title="桌宠"
+      en="DESKTOP PETS"
+      description="陪在桌面或跟随 Codex 窗口的小助手，安装与启停都在这里。"
+    />
+    <section
+      class="n-panel pet-card"
+      :data-corner="state?.running ? 'tl' : undefined"
+      aria-label="GPT小龙娘控制"
+    >
+      <div class="pet-portrait">
+        <img src="/desktop-pets/gpt-dragon.png" alt="GPT小龙娘" />
       </div>
-    </div>
-    <section class="panel pet-card" aria-label="GPT小龙娘控制">
-      <div class="pet-portrait"><img src="/desktop-pets/gpt-dragon.png" alt="GPT小龙娘" /></div>
       <div class="pet-controls">
         <div class="pet-heading">
-          <h2>
-            GPT小龙娘 <small>v{{ state?.version || '0.3.0' }}</small>
-          </h2>
+          <div>
+            <p class="n-label">COMPANION · GPT-DRAGON-GIRL</p>
+            <h2>
+              GPT小龙娘<small class="n-num">v{{ state?.version || '0.3.0' }}</small>
+            </h2>
+          </div>
           <button
-            class="icon-button"
+            type="button"
+            class="n-btn small icon"
             aria-label="刷新状态与额度"
             title="刷新状态与额度"
             :disabled="!native || !!busy"
             @click="run('refresh-quota')"
           >
-            <Icon name="refresh" :size="17" />
+            <Icon name="refresh" :size="14" :class="{ spinning: busy === 'refresh-quota' }" />
           </button>
         </div>
-        <span class="badge" :class="{ neutral: !state?.running }">{{
-          !native
-            ? '请在桌面应用中管理'
-            : !state
-              ? '正在读取状态'
-              : state.running
-                ? '运行中'
-                : state.installed
-                  ? '已停止'
-                  : '未安装'
-        }}</span>
+        <span class="n-tag pet-state" :class="{ positive: state?.running }"
+          ><i v-if="state?.running" />{{ stateLabel }}</span
+        >
         <div class="pet-actions">
           <button
-            class="button primary"
+            type="button"
+            class="n-btn primary"
             :disabled="!native || !!busy || !state?.installed"
             @click="run('desktop')"
           >
             独立桌面
           </button>
           <button
-            class="button"
+            type="button"
+            class="n-btn"
             :disabled="!native || !!busy || !state?.installed"
             @click="run('follow')"
           >
             跟随 Codex
           </button>
           <button
-            class="button"
+            type="button"
+            class="n-btn"
             :disabled="!native || !!busy || !state?.installed"
             @click="run('open')"
           >
             显示桌宠
           </button>
           <button
-            class="button"
+            type="button"
+            class="n-btn"
             :disabled="!native || !!busy || !state?.running"
             @click="run('stop')"
           >
@@ -116,7 +135,8 @@ onMounted(() => {
           </button>
         </div>
         <button
-          class="pet-install-toggle"
+          type="button"
+          class="n-link pet-install-toggle"
           :disabled="!native || !!busy"
           :aria-expanded="installOpen"
           @click="installOpen = !installOpen"
@@ -127,92 +147,115 @@ onMounted(() => {
       <div v-if="installOpen" class="pet-install">
         <p>将下载组件并启用后台服务，与小鲸鱼共用数据。</p>
         <div class="pet-actions">
-          <button class="button primary" :disabled="!!busy" @click="run('install')">
+          <button type="button" class="n-btn primary" :disabled="!!busy" @click="run('install')">
             确认安装
           </button>
-          <button class="button" :disabled="!!busy" @click="installOpen = false">取消</button>
+          <button type="button" class="n-btn" :disabled="!!busy" @click="installOpen = false">
+            取消
+          </button>
         </div>
       </div>
-      <p v-if="error" class="error-state pet-message" role="alert">{{ error }}</p>
-      <p v-else-if="busy" class="pet-message muted" role="status">
-        {{ busy === 'install' ? progress : '正在处理…' }}
+      <p v-if="error" class="n-note negative pet-message" role="alert">
+        <span>{{ error }}</span>
       </p>
-      <p v-else-if="notice" class="pet-message muted" role="status">{{ notice }}</p>
+      <p v-else-if="busy" class="n-note pet-message" role="status">
+        <span>{{ busy === 'install' ? progress : '正在处理…' }}</span>
+      </p>
+      <p v-else-if="notice" class="n-note positive pet-message" role="status">
+        <span>{{ notice }}</span>
+      </p>
     </section>
-  </div>
+    <p class="n-statusbar">
+      <span><i />{{ native ? 'LOCAL' : 'PREVIEW' }} · GPT-Dragon-Girl</span
+      ><span>代码 MIT · 美术素材另计</span><span>组件随应用打包</span>
+    </p>
+  </section>
 </template>
 <style scoped>
 .pet-card {
-  max-width: 760px;
   display: grid;
-  grid-template-columns: 140px minmax(0, 1fr);
-  gap: 24px;
-  padding: 24px;
+  grid-template-columns: 168px minmax(0, 1fr);
   align-items: center;
+  gap: 24px;
+  max-width: 860px;
+  padding: 22px;
 }
 .pet-portrait {
-  height: 170px;
-  overflow: hidden;
-  background: color-mix(in srgb, var(--accent-text) 6%, var(--surface));
+  display: grid;
+  place-items: center;
+  height: 196px;
+  border: 1px solid var(--hairline);
+  background:
+    linear-gradient(var(--hairline) 1px, transparent 1px) 0 0 / 24px 24px,
+    linear-gradient(90deg, var(--hairline) 1px, transparent 1px) 0 0 / 24px 24px,
+    var(--inset);
 }
 .pet-portrait img {
   width: 100%;
-  height: 170px;
+  height: 180px;
   object-fit: contain;
 }
 .pet-heading {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 12px;
 }
 .pet-heading h2 {
-  margin: 0;
-  font-size: 21px;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 4px 0 0;
+  font-size: 22px;
+  font-weight: 600;
 }
 .pet-heading small {
-  font-size: 11px;
-  font-weight: 400;
   color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.pet-state i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
 }
 .pet-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin: 18px 0 10px;
+  margin: 18px 0 12px;
 }
 .pet-install-toggle {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--muted);
   font-size: 12px;
-  text-decoration: underline;
-  text-underline-offset: 3px;
 }
 .pet-install,
 .pet-message {
   grid-column: 1 / -1;
-  margin: 0;
-  font-size: 13px;
 }
 .pet-install {
-  border-top: 1px solid var(--line);
   padding-top: 16px;
+  border-top: 1px solid var(--hairline);
+  font-size: 13px;
 }
 .pet-install p {
   margin: 0;
+  color: var(--muted);
+}
+.pet-install .pet-actions {
+  margin-bottom: 0;
 }
 @media (max-width: 1100px) {
   .pet-card {
-    grid-template-columns: 100px minmax(0, 1fr);
+    grid-template-columns: 120px minmax(0, 1fr);
     gap: 18px;
-    padding: 20px;
   }
-  .pet-portrait,
+  .pet-portrait {
+    height: 160px;
+  }
   .pet-portrait img {
-    height: 150px;
+    height: 144px;
   }
 }
 </style>
