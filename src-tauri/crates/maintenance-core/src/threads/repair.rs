@@ -149,7 +149,7 @@ pub fn plan_missing_rollout_repair(
             continue;
         }
         let c = open_rw(db)?;
-        let rows = threads::collect_provider_convergence_targets(&c).map_err(RepairError)?;
+        let rows = threads::collect_missing_rollout_candidates(&c).map_err(RepairError)?;
         scanned += rows.len();
         for row in rows {
             let action = match row.rollout_path.as_deref() {
@@ -1891,6 +1891,17 @@ pub(super) fn session_meta_instruction_issue_value(v: &Value) -> SessionInstruct
     if !meta(v) {
         return SessionInstructionIssue::Healthy;
     }
+    // Atelier adaptation (not in @0x100393c6c, which also counts null/absent as Missing):
+    // Codex writes `base_instructions: null` for most sessions and resumes them with the
+    // model's default instructions. Only an instructions object whose text is blank sends
+    // empty instructions ("Instructions are required"). Rewriting every null session with
+    // another thread's prompt would pin old threads to an unrelated prompt.
+    if v
+        .pointer("/payload/base_instructions")
+        .is_none_or(Value::is_null)
+    {
+        return SessionInstructionIssue::Healthy;
+    }
     let text = v
         .pointer("/payload/base_instructions/text")
         .and_then(Value::as_str)
@@ -2366,7 +2377,7 @@ pub fn inspect_missing_rollouts_with_base(
             continue;
         }
         let rows = open_rw(db)
-            .and_then(|c| threads::collect_provider_convergence_targets(&c).map_err(RepairError));
+            .and_then(|c| threads::collect_missing_rollout_candidates(&c).map_err(RepairError));
         match rows {
             Err(e) => result.errors.push(e.to_string()),
             Ok(rows) => {

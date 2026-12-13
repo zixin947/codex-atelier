@@ -424,6 +424,42 @@ fn valid_config_reports_ok_label() {
     assert!(!it.fixable);
 }
 #[test]
+fn verified_official_provider_alias_reaches_missing_rollouts_only() {
+    // 用户把官方 OpenAI provider 命名为 openai_https（ChatGPT 登录、无 base_url）。
+    // 原版只认字面 openai，缺历史文件的线程会被静默跳过并报「完整」。
+    let f = Fixture::new();
+    f.config(
+        "model_provider='openai_https'\n[model_providers.openai_https]\nname='OpenAI'\nwire_api='responses'\nrequires_openai_auth=true\n",
+    );
+    let path = f.thread("openai_https", "openai_https", false);
+    fs::remove_file(&path).unwrap();
+
+    let unscoped = inspect::run(&f.ctx).unwrap();
+    assert_eq!(item(&unscoped, "thread_missing_rollouts").status, "ok");
+
+    let r = f.ctx.with_official_provider(|| inspect::run(&f.ctx)).unwrap();
+    assert_eq!(item(&r, "thread_missing_rollouts").status, "error");
+    assert!(item(&r, "thread_missing_rollouts").fixable);
+    // provider 收敛仍按原版只认 openai，不得把 openai_https 改写成 openai。
+    assert_eq!(item(&r, "thread_provider_consistency").status, "ok");
+
+    let result = f
+        .ctx
+        .with_official_provider(|| {
+            repair::apply(&f.ctx, repair::preview(&f.ctx, "thread_missing_rollouts")?)
+        })
+        .unwrap();
+    assert!(result.fixed_ids.contains(&"thread_missing_rollouts".into()));
+    let db = rusqlite::Connection::open(f.ctx.home.join("state_5.sqlite")).unwrap();
+    let (provider, archived): (String, i64) = db
+        .query_row("SELECT model_provider,archived FROM threads", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(provider, "openai_https");
+    assert_eq!(archived, 1);
+}
+#[test]
 fn missing_records_not_fabricated() {
     let f = Fixture::new();
     f.config("");
@@ -1041,9 +1077,9 @@ fn poisoned_instructions_repair_restores_from_healthy_sibling() {
 fn poisoned_instructions_missing_falls_back_to_minimal_prompt() {
     let f = Fixture::new();
     f.config("model_provider='openai'\n");
-    // 唯一线程：instructions 缺失（无健康模板可用）
+    // 唯一线程：instructions 文本为空（无健康模板可用）
     let path = f.thread("openai", "openai", false);
-    let meta = r#"{"type":"session_meta","payload":{"id":"thread-1","model_provider":"openai"}}"#;
+    let meta = r#"{"type":"session_meta","payload":{"id":"thread-1","model_provider":"openai","base_instructions":{"text":"  "}}}"#;
     fs::write(&path, format!("{meta}\n")).unwrap();
 
     let t = repair::preview(&f.ctx, "thread_poisoned_instructions").unwrap();
@@ -1055,6 +1091,24 @@ fn poisoned_instructions_missing_falls_back_to_minimal_prompt() {
     ));
     let r2 = inspect::run(&f.ctx).unwrap();
     assert_eq!(item(&r2, "thread_poisoned_instructions").status, "ok");
+}
+
+#[test]
+fn null_or_absent_instructions_are_codex_defaults_not_missing() {
+    // Atelier 适配：官方 Codex 对大多数会话写 base_instructions: null，恢复时使用模型默认提示。
+    // 这类会话不能被判为缺失，更不能被改写成其它线程或最小兜底提示。
+    for meta in [
+        r#"{"type":"session_meta","payload":{"id":"thread-1","model_provider":"openai","base_instructions":null}}"#,
+        r#"{"type":"session_meta","payload":{"id":"thread-1","model_provider":"openai"}}"#,
+    ] {
+        let f = Fixture::new();
+        f.config("model_provider='openai'\n");
+        let path = f.thread("openai", "openai", false);
+        fs::write(&path, format!("{meta}\n")).unwrap();
+        let report = inspect::run(&f.ctx).unwrap();
+        assert_eq!(item(&report, "thread_poisoned_instructions").status, "ok", "{meta}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{meta}\n"));
+    }
 }
 
 #[test]

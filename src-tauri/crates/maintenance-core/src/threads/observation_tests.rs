@@ -301,3 +301,83 @@ fn incomplete_and_summary_budget_never_prove_healthy() {
     assert!(observed.require_complete().is_err());
     assert!(super::observation::scan(&p, 64, 0).is_err());
 }
+fn append(path: &std::path::Path, bytes: &[u8]) {
+    use std::io::Write;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_all(bytes)
+        .unwrap();
+}
+#[test]
+fn live_appends_accept_growth_but_strict_scope_does_not() {
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("a.jsonl");
+    fs::write(&p, b"{\"ordinal\":1}\n").unwrap();
+    with_scope(|| {
+        read(&p).unwrap().unwrap();
+        append(&p, b"{\"ordinal\":2}\n");
+        assert!(validate().is_err());
+    });
+    with_scope(|| {
+        tolerate_live_appends();
+        let first = read(&p).unwrap().unwrap();
+        append(&p, b"{\"ordinal\":3}\n");
+        validate().unwrap();
+        // Later consumers see the same stable observation, not the appended record.
+        assert_eq!(read(&p).unwrap().unwrap().bytes_read, first.bytes_read);
+        validate().unwrap();
+    });
+}
+#[test]
+fn live_appends_during_stream_read_only_the_stamped_prefix() {
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("a.jsonl");
+    let body = b"{\"ordinal\":1}\n{\"ordinal\":2}\n";
+    fs::write(&p, body).unwrap();
+    let grow = p.clone();
+    super::observation::after_record(move || append(&grow, b"{\"ordinal\":3}\n{\"partial\":"));
+    with_scope(|| {
+        tolerate_live_appends();
+        let observed = read(&p).unwrap().unwrap();
+        assert_eq!(observed.bytes_read, body.len() as u64);
+        validate().unwrap();
+    });
+}
+#[test]
+fn live_appends_reject_in_place_rewrite_and_truncation() {
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("a.jsonl");
+    fs::write(&p, b"{\"ordinal\":1}\n").unwrap();
+    with_scope(|| {
+        tolerate_live_appends();
+        read(&p).unwrap().unwrap();
+        // Same inode, longer: metadata looks like an append, but observed bytes changed.
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&p)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, b"{\"ordinal\":9}\n{\"x\":1}\n"))
+            .unwrap();
+        assert!(validate().is_err());
+    });
+    fs::write(&p, b"{\"ordinal\":1}\n{\"ordinal\":2}\n").unwrap();
+    with_scope(|| {
+        tolerate_live_appends();
+        read(&p).unwrap().unwrap();
+        fs::OpenOptions::new().write(true).open(&p).unwrap().set_len(3).unwrap();
+        assert!(validate().is_err());
+    });
+}
+#[test]
+fn live_appends_never_cover_compressed_rollouts() {
+    let t = tempfile::tempdir().unwrap();
+    let z = t.path().join("a.jsonl.zst");
+    fs::write(&z, zstd::stream::encode_all(&b"{}\n"[..], 1).unwrap()).unwrap();
+    with_scope(|| {
+        tolerate_live_appends();
+        read(&z).unwrap().unwrap();
+        append(&z, &zstd::stream::encode_all(&b"{}\n"[..], 1).unwrap());
+        assert!(validate().is_err());
+    });
+}

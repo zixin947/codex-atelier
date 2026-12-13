@@ -300,9 +300,45 @@ pub struct ProviderConvergenceTarget {
 pub fn is_router_or_openai_provider(p: &str) -> bool {
     is_aimami_provider(p) || p.eq_ignore_ascii_case("openai")
 }
+thread_local! {
+    static OFFICIAL_PROVIDER: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+/// Scope one diagnostic or repair operation to the config's verified official provider
+/// (`router_verification::native_off_provider_target`, e.g. `openai_https`: OpenAI with
+/// ChatGPT auth on the official endpoint). Only missing-history candidates use it; provider
+/// convergence still targets the original `openai` spelling and must not see these threads.
+pub fn with_official_provider<T>(provider: Option<String>, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            OFFICIAL_PROVIDER.with(|o| *o.borrow_mut() = previous);
+        }
+    }
+    let _restore = Restore(OFFICIAL_PROVIDER.with(|o| o.replace(provider)));
+    f()
+}
 /// 0x1008c8424 plus 0x10050e2f4: SQL → source/provider filter → blank model to None.
 pub fn collect_provider_convergence_targets(
     conn: &Connection,
+) -> Result<Vec<ProviderConvergenceTarget>, String> {
+    collect_main_threads_where(conn, is_router_or_openai_provider)
+}
+/// Atelier adaptation: missing-history candidates also include threads of the config's
+/// verified official provider. The original tool only ever wrote `openai`, so a config that
+/// names its official provider differently had every thread skipped and missing history was
+/// reported as complete. Restoring or archiving such a thread never changes its provider.
+pub fn collect_missing_rollout_candidates(
+    conn: &Connection,
+) -> Result<Vec<ProviderConvergenceTarget>, String> {
+    collect_main_threads_where(conn, |p| {
+        is_router_or_openai_provider(p)
+            || OFFICIAL_PROVIDER.with(|o| o.borrow().as_deref() == Some(p))
+    })
+}
+fn collect_main_threads_where(
+    conn: &Connection,
+    keep: impl Fn(&str) -> bool,
 ) -> Result<Vec<ProviderConvergenceTarget>, String> {
     let mut st = conn
         .prepare("PRAGMA table_info(threads)")
@@ -331,7 +367,7 @@ pub fn collect_provider_convergence_targets(
     for r in rows {
         let (id, rollout_path, provider, source, model) =
             r.map_err(|e| format!("read thread convergence row: {e}"))?;
-        if source.contains("\"subagent\"") || !is_router_or_openai_provider(&provider) {
+        if source.contains("\"subagent\"") || !keep(&provider) {
             continue;
         }
         result.push(ProviderConvergenceTarget {
@@ -396,7 +432,7 @@ pub fn inspect_missing_rollouts_for_convergence(
             .map_err(|e| format!("sqlite open readonly: {e}"))?;
             conn.busy_timeout(Duration::from_secs(5))
                 .map_err(|e| format!("sqlite open readonly: {e}"))?;
-            collect_provider_convergence_targets(&conn)
+            collect_missing_rollout_candidates(&conn)
         })();
         let rows = match rows {
             Ok(rows) => rows,

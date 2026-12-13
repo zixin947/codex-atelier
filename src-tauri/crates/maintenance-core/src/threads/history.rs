@@ -434,6 +434,16 @@ pub fn inspect_thread_history_full(rows: &[MainThread]) -> Result<HistoryInspect
                 if let Some(error) = h.error {
                     out.errors.push(format!("{}: {error}", row.id));
                 }
+                if h.structural_errors > 0 && out.examples.len() < 3 {
+                    out.examples.push(format!(
+                        "{}: {} 条记录结构异常",
+                        row.id, h.structural_errors
+                    ));
+                }
+                if h.missing_base_refs > 0 && out.examples.len() < 3 {
+                    out.examples
+                        .push(format!("{}: 继承的历史引用已不存在", row.id));
+                }
             }
             Err(e) => {
                 out.partial += 1;

@@ -254,6 +254,7 @@ fn full_stream_aggregates_without_fair_share_or_retained_line_summaries() {
             let h = inspect_thread_history_full(&[row(Some(p.clone()))]).unwrap();
             assert_eq!(h.complete, 1);
             assert_eq!(h.structural_errors, 2);
+            assert_eq!(h.examples.len(), 1, "full scan must name the affected thread");
             assert!(h.errors.is_empty());
             assert!(h.limits.is_empty());
             let again = inspect_thread_history_full(&[row(Some(p.clone()))]).unwrap();
@@ -306,6 +307,23 @@ fn full_stream_crosses_legacy_file_ceiling_with_bounded_summary() {
         assert!(h.coverage_complete());
         assert_eq!(h.bytes_read, 65 * line.len() as u64);
         assert!(super::observation::retained_summary_bytes() < 1024 * 1024);
+    })
+    .unwrap();
+}
+#[test]
+fn full_stream_names_threads_whose_history_base_is_gone() {
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("segment.jsonl");
+    fs::write(
+        &p,
+        b"{\"ordinal\":4,\"type\":\"session_meta\",\"payload\":{\"history_base\":{\"thread_id\":\"gone\",\"end_ordinal_exclusive\":4}}}\n",
+    )
+    .unwrap();
+    super::observation::with_full_scope(&[], 4096, || {
+        let h = inspect_thread_history_full(&[row(Some(p.clone()))]).unwrap();
+        assert_eq!(h.missing_base_refs, 1);
+        assert_eq!(h.examples.len(), 1);
+        assert!(h.examples[0].contains("继承的历史引用已不存在"));
     })
     .unwrap();
 }

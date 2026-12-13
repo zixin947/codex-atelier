@@ -157,6 +157,18 @@ impl Context {
     fn config(&self) -> PathBuf {
         self.home.join("config.toml")
     }
+    /// Run one operation with the config's verified official provider (e.g. `openai_https`)
+    /// treated as `openai` by the thread filters. Unverifiable configs keep the original rule.
+    fn with_official_provider<T>(&self, f: impl FnOnce() -> T) -> T {
+        let official = read_bounded(&self.config(), 1024 * 1024)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(|text| {
+                atelier_maintenance_core::router_verification::native_off_provider_target(&text).ok()
+            })
+            .filter(|p| p != "openai");
+        atelier_maintenance_core::threads::with_official_provider(official, f)
+    }
 }
 fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
     use std::io::Read;
@@ -258,7 +270,7 @@ pub(crate) fn gateway_route_target(
 pub async fn maintenance_run_diagnostics(app: tauri::AppHandle) -> Result<DiagnosticReport> {
     tauri::async_runtime::spawn_blocking(move || {
         let context = Context::native(&app)?;
-        let report = native_manager::report(&context)?;
+        let report = context.with_official_provider(|| native_manager::report(&context))?;
         let _ = super::utilities::record_diagnostic_summary(&context.app_root, &report);
         Ok(report)
     })
@@ -272,7 +284,7 @@ pub async fn maintenance_preview_repair(
 ) -> Result<DiagnosticRepairPlan> {
     tauri::async_runtime::spawn_blocking(move || {
         let context = Context::native(&app)?;
-        let ticket = native_manager::preview(&context, &item_id)?;
+        let ticket = context.with_official_provider(|| native_manager::preview(&context, &item_id))?;
         let state = app.state::<DiagnosticState>();
         let mut tickets = state.tickets.lock().map_err(|_| "诊断状态不可用")?;
         tickets.retain(|_, t| now_ms().saturating_sub(t.created_at) < 300_000);
@@ -292,7 +304,7 @@ pub async fn maintenance_preview_directory_probe(
 ) -> Result<DiagnosticRepairPlan> {
     tauri::async_runtime::spawn_blocking(move || {
         let context = Context::native(&app)?;
-        let reviewed = directory_probe::preview(&context)?;
+        let reviewed = context.with_official_provider(|| directory_probe::preview(&context))?;
         let state = app.state::<DiagnosticState>();
         let mut tickets = state.probe_tickets.lock().map_err(|_| "诊断状态不可用")?;
         tickets.retain(|_, t| now_ms().saturating_sub(t.created_at) < 300_000);
@@ -327,7 +339,8 @@ pub async fn maintenance_apply_directory_probe(
             .map_err(|_| "诊断状态不可用")?
             .remove(&ticket)
             .ok_or("目录检查预览不存在或已执行")?;
-        directory_probe::apply(&Context::native(&app)?, reviewed)
+        let context = Context::native(&app)?;
+        context.with_official_provider(|| directory_probe::apply(&context, reviewed))
     })
     .await
     .map_err(err)?
@@ -351,7 +364,7 @@ pub async fn maintenance_apply_repair(
             .remove(&ticket)
             .ok_or("修复预览不存在或已执行")?;
         let context = Context::native(&app)?;
-        let result = native_manager::apply_native(&app, &context, t)?;
+        let result = context.with_official_provider(|| native_manager::apply_native(&app, &context, t))?;
         let _ = super::utilities::record_diagnostic_summary(&context.app_root, &result.report);
         Ok(result)
     })

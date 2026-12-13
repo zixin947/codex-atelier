@@ -367,7 +367,7 @@ fn official_diagnostic(
     })
 }
 pub(super) fn report(ctx: &Context) -> Result<DiagnosticReport> {
-    super::snapshot::with_full_observation(ctx, || augment_report(ctx, inspect::run(ctx)?, snapshot(ctx)))
+    super::snapshot::with_report_observation(ctx, || augment_report(ctx, inspect::run(ctx)?, snapshot(ctx)))
 }
 fn augment_report(
     ctx: &Context,

@@ -545,7 +545,12 @@ fn prepare_internal(ctx: &Context, id: &str, backup: &Path, defer: bool) -> Resu
                         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
                     )
                     .map_err(err)?;
-                    for row in core::collect_provider_convergence_targets(&c).map_err(err)? {
+                    let rows = if id == "thread_missing_rollouts" {
+                        core::collect_missing_rollout_candidates(&c)
+                    } else {
+                        core::collect_provider_convergence_targets(&c)
+                    };
+                    for row in rows.map_err(err)? {
                         if let Some(p) = row.rollout_path {
                             observed.insert(PathBuf::from(p));
                         }

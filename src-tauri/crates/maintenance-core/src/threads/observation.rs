@@ -4,6 +4,7 @@ use super::{
     history, repair,
 };
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -86,10 +87,74 @@ struct Cache {
     opens: usize,
     bytes: u64,
     summary_bytes: usize,
+    live_appends: bool,
+    /// Live plain rollouts: length and SHA-256 of the bytes actually streamed.
+    prefixes: BTreeMap<PathBuf, (u64, [u8; 32])>,
 }
 thread_local! { static CACHE: RefCell<Option<Cache>> = const { RefCell::new(None) }; }
 pub fn active() -> bool {
     CACHE.with(|cache| cache.borrow().is_some())
+}
+/// Read-only reports only. While Codex runs it keeps appending to the active rollout,
+/// so a strict scan can never finish. In this scope a plain rollout is read up to its
+/// stamped length and accepted when it has only grown since; replaced, truncated or
+/// compressed files still fail. Repair planning keeps the strict scope.
+pub fn tolerate_live_appends() {
+    CACHE.with(|cache| {
+        if let Some(c) = cache.borrow_mut().as_mut() {
+            c.live_appends = true;
+        }
+    });
+}
+fn live_appends(path: &Path) -> bool {
+    !path.to_string_lossy().ends_with(".zst")
+        && CACHE.with(|cache| cache.borrow().as_ref().is_some_and(|c| c.live_appends))
+}
+/// Same file (device + inode) and no shorter. Metadata alone cannot tell an append from
+/// an in-place rewrite; `validate` also proves the streamed prefix is byte-identical.
+fn appended(before: &Stamp, now: &Stamp) -> bool {
+    before.identity.0 == now.identity.0 && before.identity.1 == now.identity.1 && now.len >= before.len
+}
+#[derive(Default)]
+struct Prefix {
+    hasher: Sha256,
+    len: u64,
+}
+/// Hashes every byte pulled from the file, so the digest covers exactly what was scanned.
+struct Hashing<R> {
+    inner: R,
+    prefix: Rc<RefCell<Prefix>>,
+}
+impl<R: std::io::Read> std::io::Read for Hashing<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        let mut prefix = self.prefix.borrow_mut();
+        prefix.hasher.update(&buf[..n]);
+        prefix.len += n as u64;
+        Ok(n)
+    }
+}
+fn prefix_matches(path: &Path, len: u64, digest: &[u8; 32]) -> Result<bool, String> {
+    use std::io::Read;
+    let mut hasher = Sha256::new();
+    let copied = std::io::copy(
+        &mut fs::File::open(path).map_err(|e| e.to_string())?.take(len),
+        &mut hasher,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(copied == len && hasher.finalize().as_slice() == digest)
+}
+/// A stamped prefix that ends inside a record being written is not a stable observation.
+fn ends_on_record(path: &Path, len: u64) -> Result<bool, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    if len == 0 {
+        return Ok(true);
+    }
+    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+    file.seek(SeekFrom::Start(len - 1)).map_err(|e| e.to_string())?;
+    let mut last = [0u8];
+    file.read_exact(&mut last).map_err(|e| e.to_string())?;
+    Ok(last[0] == b'\n')
 }
 pub fn with_scope<T>(f: impl FnOnce() -> T) -> T {
     let owner = CACHE.with(|cache| {
@@ -157,13 +222,30 @@ pub fn validate() -> Result<(), String> {
         let Some(cache) = cache.as_ref() else {
             return Ok(());
         };
+        let unchanged = |path: &Path, expected: &Stamp| -> Result<bool, String> {
+            let now = stamp(path)?;
+            if &now == expected {
+                return Ok(true);
+            }
+            if !(cache.live_appends
+                && !path.to_string_lossy().ends_with(".zst")
+                && appended(expected, &now))
+            {
+                return Ok(false);
+            }
+            // Grown in place: an append only if every streamed byte is still there.
+            match cache.prefixes.get(path) {
+                Some((len, digest)) => prefix_matches(path, *len, digest),
+                None => Ok(false),
+            }
+        };
         for (path, (expected, _)) in &cache.entries {
-            if &stamp(path)? != expected {
+            if !unchanged(path, expected)? {
                 return Err("history changed during observation; retry required".into());
             }
         }
         for (path, (expected, _)) in &cache.providers {
-            if &stamp(path)? != expected {
+            if !unchanged(path, expected)? {
                 return Err("provider history changed during observation; retry required".into());
             }
         }
@@ -207,32 +289,35 @@ pub fn read(path: &Path) -> Option<Result<Rc<Observation>, String>> {
         let cached = CACHE.with(|cache| {
             let cache = cache.borrow();
             let c = cache.as_ref().unwrap();
-            c.entries.get(&physical).cloned().or_else(|| {
-                #[cfg(unix)]
-                {
-                    c.entries
-                        .values()
-                        .find(|(s, _)| {
+            c.entries
+                .get_key_value(&physical)
+                .or_else(|| {
+                    #[cfg(unix)]
+                    {
+                        c.entries.iter().find(|(_, (s, _))| {
                             s.identity.0 == before.identity.0 && s.identity.1 == before.identity.1
                         })
-                        .cloned()
-                }
-                #[cfg(not(unix))]
-                {
-                    None
-                }
-            })
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        None
+                    }
+                })
+                .map(|(key, (stamp, result))| (key.clone(), stamp.clone(), result.clone()))
         });
-        if let Some((expected, result)) = cached {
+        if let Some((source, expected, result)) = cached {
             CACHE.with(|cache| {
-                cache
-                    .borrow_mut()
-                    .as_mut()
-                    .unwrap()
-                    .entries
+                let mut cache = cache.borrow_mut();
+                let c = cache.as_mut().unwrap();
+                if let Some(prefix) = c.prefixes.get(&source).copied() {
+                    c.prefixes.insert(physical.clone(), prefix);
+                }
+                c.entries
                     .insert(physical.clone(), (expected.clone(), result.clone()));
             });
-            return if expected == before {
+            return if expected == before
+                || (live_appends(&physical) && appended(&expected, &before))
+            {
                 result
             } else {
                 Err("history changed during observation; retry required".into())
@@ -257,17 +342,44 @@ pub fn read(path: &Path) -> Option<Result<Rc<Observation>, String>> {
                 .as_ref()
                 .map(|(_, ids)| ids.clone())
         });
-        let mut result =
-            scan_with_ids(&physical, allowance, summary_budget, full_ids.as_deref()).map(Rc::new);
-        if stamp(&physical)? != before {
-            result = Err("history changed while streaming; retry required".into());
-        }
+        let live = live_appends(&physical);
+        let mut before = before;
+        let mut attempts = 0;
+        let (result, prefix) = loop {
+            // A live rollout is read only up to its stamped length, so bytes appended
+            // during the scan are never half-consumed.
+            let prefix = live.then(|| Rc::new(RefCell::new(Prefix::default())));
+            let result = scan_with_ids(
+                &physical,
+                allowance,
+                summary_budget,
+                full_ids.as_deref(),
+                prefix.clone().map(|p| (before.len, p)),
+            )
+            .map(Rc::new);
+            let now = stamp(&physical)?;
+            if now == before
+                || (live && appended(&before, &now) && ends_on_record(&physical, before.len)?)
+            {
+                break (result, prefix);
+            }
+            attempts += 1;
+            if !live || attempts == 3 {
+                break (Err("history changed while streaming; retry required".into()), None);
+            }
+            before = now;
+        };
         CACHE.with(|cache| {
             let mut cache = cache.borrow_mut();
             let c = cache.as_mut().unwrap();
             c.opens += usize::from(allowance != 0);
             c.bytes += result.as_ref().map_or(allowance, |v| v.bytes_read);
             c.summary_bytes += result.as_ref().map_or(0, |v| v.summary_bytes);
+            if let Some(prefix) = prefix {
+                let prefix = std::mem::take(&mut *prefix.borrow_mut());
+                c.prefixes
+                    .insert(physical.clone(), (prefix.len, prefix.hasher.finalize().into()));
+            }
             c.entries.insert(physical, (before, result.clone()));
         });
         result
@@ -302,8 +414,9 @@ pub(super) fn native_provider(
             .as_ref()
             .and_then(|c| c.providers.get(&physical).cloned())
     });
+    let live = live_appends(&physical);
     if let Some((expected, result)) = cached {
-        return if expected == before {
+        return if expected == before || (live && appended(&expected, &before)) {
             result
         } else {
             Err(fail("provider history changed; retry required".into()))
@@ -317,21 +430,33 @@ pub(super) fn native_provider(
                 .map_or(0, |c| TOTAL_BYTES.saturating_sub(c.provider_bytes))
         })
         .min(FILE_BYTES);
-    let mut result = read(Some(allowance));
-    let exhausted = matches!(
-        &result,
-        Err(RolloutReadFailure::Other(message)) if message.contains("budget exhausted")
-    );
-    if exhausted {
-        // Real histories can exceed the Atelier-side cap. The recovered native
-        // producer has no such cap; match it before reporting "not verified".
-        result = read(None);
-    }
-    if stamp(&physical).map_err(fail)? != before {
-        return Err(fail(
-            "provider history changed while reading; retry required".into(),
-        ));
-    }
+    let mut before = before;
+    let mut attempts = 0;
+    let result = loop {
+        let mut result = read(Some(allowance));
+        let exhausted = matches!(
+            &result,
+            Err(RolloutReadFailure::Other(message)) if message.contains("budget exhausted")
+        );
+        if exhausted {
+            // Real histories can exceed the Atelier-side cap. The recovered native
+            // producer has no such cap; match it before reporting "not verified".
+            result = read(None);
+        }
+        let now = stamp(&physical).map_err(fail)?;
+        // A live rollout read to EOF may end inside the record Codex is writing;
+        // only a clean read of a grown file stands.
+        if now == before || (live && appended(&before, &now) && result.is_ok()) {
+            break result;
+        }
+        attempts += 1;
+        if !live || attempts == 3 {
+            return Err(fail(
+                "provider history changed while reading; retry required".into(),
+            ));
+        }
+        before = now;
+    };
     CACHE.with(|cache| {
         if let Some(c) = cache.borrow_mut().as_mut() {
             c.provider_bytes += allowance;
@@ -365,13 +490,16 @@ fn provider(value: &Value, which: &str) -> Result<Option<String>, RolloutReadFai
     }
 }
 pub(super) fn scan(path: &Path, budget: u64, summary_budget: usize) -> Result<Observation, String> {
-    scan_with_ids(path, budget, summary_budget, None)
+    scan_with_ids(path, budget, summary_budget, None, None)
 }
+/// `stable` bounds a plain rollout to the bytes that existed when it was stamped and
+/// hashes every byte streamed from it.
 fn scan_with_ids(
     path: &Path,
     budget: u64,
     summary_budget: usize,
     full_ids: Option<&std::collections::BTreeSet<String>>,
+    stable: Option<(u64, Rc<RefCell<Prefix>>)>,
 ) -> Result<Observation, String> {
     let mut out = Observation {
         first_meta: None,
@@ -402,6 +530,12 @@ fn scan_with_ids(
         Box::new(std::io::BufReader::new(
             zstd::stream::read::Decoder::new(file).map_err(|e| e.to_string())?,
         ))
+    } else if let Some((len, prefix)) = stable {
+        use std::io::Read;
+        Box::new(std::io::BufReader::new(Hashing {
+            inner: file.take(len),
+            prefix,
+        }))
     } else {
         Box::new(std::io::BufReader::new(file))
     };

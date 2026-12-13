@@ -227,11 +227,11 @@ Atelier 现状（`native_manager.rs` `augment_report`）：调 `verify(…, Dept
 | 14 | `auth_token_expiry` | 已对齐（本轮） | C:3940-4332 | 分钟、小时、天的取整与原版一致；路由模式读不到时报 warning（原版没有这个分支） |
 | 15 | `router_unlock_auth_residue` | 已对齐（本轮修正） | `check_router_unlock_auth_residue` @`0x100397070` | 三种路由模式各有 ok/error 文案；NoAccount 残留 fixable=0（check 反编译 C:235-239） |
 | 16 | `proxy_running` | 已对齐（本轮修正） | C:1300-1330 | 此前 label 固定为「本地代理运行状态」 |
-| 17 | `thread_missing_rollouts` | 已对齐（core） | `check_thread_missing_rollouts` @`0x1003921a4` | — |
-| 18 | `thread_history_integrity` | 已对齐（本轮），一处红线适配 | C:1586-1780 | 部分检查：原版报 ok，Atelier 用同一 label 报 warning（未检查部分不在别处报告，红线 4）。缺历史文件、无 rollout_path 的行按原版交给 #17 |
+| 17 | `thread_missing_rollouts` | 已对齐（core），一处 Atelier 适配 | `check_thread_missing_rollouts` @`0x1003921a4` | 候选线程另含配置验证过的官方 provider 别名（如 `openai_https`），见「2026-12-13」节；隔离只置 `archived = 1`，不改 provider |
+| 18 | `thread_history_integrity` | 已对齐（本轮），一处红线适配 | C:1586-1780 | 部分检查：原版报 ok，Atelier 用同一 label 报 warning（未检查部分不在别处报告，红线 4）。缺历史文件、无 rollout_path 的行按原版交给 #17。全量流式路径此前不产出示例（显示「无示例」），已补齐 |
 | 19 | `thread_provider_consistency` | 已对齐（core） | @`0x1003a5d7c` | — |
 | 20 | `thread_model_catalog_consistency` | 已对齐（core） | @`0x10039d6e4` | — |
-| 21 | `thread_poisoned_instructions` | 已对齐（本轮） | `check_thread_poisoned_instructions` @`0x10039b888`；C:2610-2686 | 只查活跃主线程、按 rollout 路径去重；迁移快照不再计入检测（快照只在修复侧处理）；fixable 还要求修复计划可建 |
+| 21 | `thread_poisoned_instructions` | 已对齐（本轮），一处 Atelier 适配 | `check_thread_poisoned_instructions` @`0x10039b888`；C:2610-2686 | 只查活跃主线程、按 rollout 路径去重；迁移快照不再计入检测（快照只在修复侧处理）；fixable 还要求修复计划可建。`base_instructions` 为 null 或缺键按健康处理（原版 @`0x100393c6c` 判缺失），见「2026-12-13」节 |
 | 22 | `thread_response_item_ids` | 已对齐（本轮）；示例取值未逐行核对 | `inspect_thread_response_item_ids`；C:2686-3016 | 见 7.3-2 |
 | 23 | `legacy_migrated_threads` | 已对齐（本轮） | @`0x100391470`；C:1782-1840 | 原版数据库打开或查询失败时静默跳过，Atelier 报 warning「无法完整读取线程数据库」 |
 | 24 | `db_orphan_providers` | 已对齐（core） | @`0x10037c310` | — |
@@ -247,3 +247,13 @@ Atelier 现状（`native_manager.rs` `augment_report`）：调 `verify(…, Dept
 | 34 | `codex_home_writable` | 已对齐（前期） | `0x130d87c`、`0x101520587` 等 | — |
 
 本轮验证：`cargo test --manifest-path src-tauri/Cargo.toml -- --test-threads=1` 588 通过、4 忽略；`cargo test --manifest-path src-tauri/crates/maintenance-core/Cargo.toml` 全部通过。
+
+## 2026-12-13 实机：Codex 运行中诊断、官方 provider 别名与 null 系统提示
+
+打包版在 Codex Desktop 与 T3 Code 同时使用 `~/.codex` 的情况下实测。修复前已对整个 `~/.codex` 做 APFS 克隆和三个 SQLite 的一致性备份（`manual-backups/codex-20261213-214606/`）。
+
+1. **诊断永远转圈**：活跃 rollout 被持续追加，严格观察在 `validate()` 报「history changed during observation」，整轮作废。只读报告改为容忍追加：普通 `.jsonl` 只读到打点时的长度，读完后若同一 inode 只增长且前缀落在记录边界则接受；`validate()` 对增长过的文件重算已读前缀的 SHA-256，不一致（原地改写、截断）仍判失败；`.zst` 不容忍任何变化。修复的预览与写入仍走严格观察。实测诊断 2.6 秒完成。
+2. **官方 provider 别名**：用户配置 `model_provider = "openai_https"`（`requires_openai_auth`、无 base_url，`native_off_provider_target` 验证为官方）。原版只认字面 `openai`，221 条活跃线程全部被跳过，16 条缺历史文件的线程报「完整」。现在仅 #17 的候选集合额外接受该别名；#19 provider 收敛仍只认 `openai`，不会把 `openai_https` 改写成 `openai`。
+3. **null 系统提示**：官方 Codex（cli 0.130–0.169）多数会话写 `base_instructions: null`，恢复时使用模型默认提示。原版判为缺失并用其它线程或最小兜底提示改写，会把 134 条正常线程钉死到无关提示。现在 null/缺键为健康；只有对象内文本为空才算缺失。
+4. **实机结果**：修复前 error 4 项（#17、#19 误报、#21 误报 134 条、#18）；修复 #17 隔离 16 条后，ChatGPT 自动退出（22:18:32）并重启（22:19:00），复检只剩 #18。
+5. **#18 剩余 1 条为真实缺失**：线程 `01a100f1-ad51-79a0-9f91-9a4640775484` 的分段 rollout（`<thread>_<segment>` 命名）继承自分段 `01a100fe-2d1d-71b2-a66b-2e657436666f`，该分段在磁盘、索引和所有备份中都不存在。38 个分段文件中其余 37 个引用均可解析。按原版语义不自动改写历史。

@@ -54,12 +54,37 @@ struct ObservedCopy {
 }
 thread_local! {
     static OBSERVED: std::cell::RefCell<Option<std::collections::BTreeMap<PathBuf, ObservedCopy>>> = const { std::cell::RefCell::new(None) };
+    static LIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 /// Full diagnostic reads share streaming summaries, bounded to 4 GiB per operation.
 pub(super) fn with_full_observation<T>(ctx: &super::Context, read: impl FnOnce() -> Result<T>) -> Result<T> {
     use atelier_maintenance_core::threads::observation;
     if observation::active() { return with_observation(read); }
     observation::with_full_scope(&[ctx.home.join("sessions"), ctx.home.join("archived_sessions")], 4 * 1024 * 1024 * 1024, || with_observation(read))?
+}
+/// The read-only report runs while Codex is in use: it keeps appending to the active
+/// rollout and committing to the thread index. Rollouts that only grew are accepted
+/// (bounded to their stamped length), and the index is read from the consistent copy
+/// taken once, without failing because the live source moved on afterwards.
+/// Repair previews use `with_full_observation`, which stays strict.
+pub(super) fn with_report_observation<T>(ctx: &super::Context, read: impl FnOnce() -> Result<T>) -> Result<T> {
+    use atelier_maintenance_core::threads::observation;
+    if observation::active() { return with_observation(read); }
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LIVE.with(|l| l.set(false));
+        }
+    }
+    observation::with_full_scope(&[ctx.home.join("sessions"), ctx.home.join("archived_sessions")], 4 * 1024 * 1024 * 1024, || {
+        observation::tolerate_live_appends();
+        LIVE.with(|l| l.set(true));
+        let _reset = Reset;
+        with_observation(read)
+    })?
+}
+fn live() -> bool {
+    LIVE.with(|l| l.get())
 }
 /// Read-only phase only. Mutable planning projections still use independent copies.
 pub(super) fn with_observation<T>(read: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -85,6 +110,9 @@ pub(super) fn with_observation<T>(read: impl FnOnce() -> Result<T>) -> Result<T>
         let result = read()?;
         atelier_maintenance_core::threads::observation::validate()?;
         OBSERVED.with(|s| -> Result<()> {
+            if live() {
+                return Ok(());
+            }
             if let Some(copies) = s.borrow().as_ref() {
                 for (source, copy) in copies {
                     if copy.source_stamp
@@ -122,7 +150,7 @@ pub(super) fn with_observed_path<T>(
     });
     let copy = match existing {
         Some((copy, expected)) => {
-            if before != expected {
+            if before != expected && !live() {
                 return Err("会话索引在本轮观察期间变化；请重新检测".into());
             }
             copy
@@ -152,11 +180,12 @@ pub(super) fn with_observed_path<T>(
     };
     let connection = inspect::open_db(&copy, false)?;
     let result = read(&copy, &connection);
-    if before
-        != (
-            stamp(path)?,
-            stamp(&PathBuf::from(format!("{}-wal", path.display())))?,
-        )
+    if !live()
+        && before
+            != (
+                stamp(path)?,
+                stamp(&PathBuf::from(format!("{}-wal", path.display())))?,
+            )
     {
         return Err("会话索引在本轮观察期间变化；请重新检测".into());
     }

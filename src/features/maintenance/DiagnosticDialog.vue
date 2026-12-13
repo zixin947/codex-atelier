@@ -181,7 +181,7 @@ onBeforeUnmount(() => {
     <div ref="content" class="mnt-dialog" :aria-busy="!!busy">
       <p v-if="!allClear" class="muted mnt-dialog-desc">
         全面检测 Codex
-        运行环境：配置文件、认证状态、进程健康、线程数据、磁盘权限和密钥完整性，发现异常可一键修复。
+        运行环境：配置文件、认证状态、进程健康、线程数据和磁盘权限，发现异常可一键修复。
       </p>
 
       <p v-if="error && !allClear" class="n-note negative mnt-error" role="alert">
