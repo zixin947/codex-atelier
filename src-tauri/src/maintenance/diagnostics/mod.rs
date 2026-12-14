@@ -264,7 +264,11 @@ pub(crate) fn gateway_route_target(
 pub async fn maintenance_run_diagnostics(app: tauri::AppHandle) -> Result<DiagnosticReport> {
     tauri::async_runtime::spawn_blocking(move || {
         let context = Context::native(&app)?;
-        let report = context.with_official_provider(|| native_manager::report(&context))?;
+        let mut history = atelier_maintenance_core::threads::observation::RepairHistory::resume();
+        let report =
+            history.run(|| context.with_official_provider(|| native_manager::report(&context)));
+        history.retain();
+        let report = report?;
         let _ = super::utilities::record_diagnostic_summary(&context.app_root, &report);
         Ok(report)
     })

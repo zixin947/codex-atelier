@@ -76,6 +76,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "fs2",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

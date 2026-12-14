@@ -454,6 +454,46 @@ fn repair_ticket_reuses_complete_summaries_and_reopens_rewritten_plain_and_zstd(
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn retained_history_reaches_the_next_operation_only_for_unchanged_files() {
+    use std::fs::{File, FileTimes};
+    let dir = tempfile::tempdir().unwrap();
+    let roots = [dir.path().to_path_buf()];
+    let path = dir.path().join("rollout-a.jsonl");
+    let bytes = |id: &str| {
+        format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\"}}}}\n").into_bytes()
+    };
+    // One operation as the app runs it: resume, scan inside the ticket, retain.
+    let operation = || {
+        let mut history = RepairHistory::resume();
+        let seen = history.run(|| {
+            with_full_scope(&roots, 1024, || {
+                let o = read(&path).unwrap().unwrap();
+                validate().unwrap();
+                (o.first_meta.as_ref().unwrap()["payload"]["id"].clone(), metrics().0)
+            })
+            .unwrap()
+        });
+        history.retain();
+        seen
+    };
+    fs::write(&path, bytes("1")).unwrap();
+    assert_eq!(operation(), ("1".into(), 1));
+    assert_eq!(operation(), ("1".into(), 0));
+    let before = fs::metadata(&path).unwrap();
+    fs::write(&path, bytes("2")).unwrap();
+    File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(before.modified().unwrap()))
+        .unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().len(), before.len());
+    assert_eq!(operation(), ("2".into(), 1));
+    assert_eq!(operation(), ("2".into(), 0));
+}
+
 #[test]
 fn shared_repair_positions_preserve_crlf_last_meta_and_foreign_settings_rejection() {
     let dir = tempfile::tempdir().unwrap();

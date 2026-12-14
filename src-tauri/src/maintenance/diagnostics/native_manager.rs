@@ -507,13 +507,22 @@ pub(super) fn preview(ctx: &Context, selected: &str) -> Result<Reviewed> {
     if selected != "all" {
         return preview_inner(ctx, selected);
     }
-    let mut history = atelier_maintenance_core::threads::observation::RepairHistory::default();
-    let mut reviewed =
-        history.run(|| super::snapshot::with_repair_databases(|| preview_inner(ctx, selected)))?;
-    if let Some(batch) = &mut reviewed.batch {
-        batch.history = history;
+    let mut history = atelier_maintenance_core::threads::observation::RepairHistory::resume();
+    let reviewed =
+        history.run(|| super::snapshot::with_repair_databases(|| preview_inner(ctx, selected)));
+    match reviewed {
+        Ok(mut reviewed) => {
+            match &mut reviewed.batch {
+                Some(batch) => batch.history = history,
+                None => history.retain(),
+            }
+            Ok(reviewed)
+        }
+        Err(e) => {
+            history.retain();
+            Err(e)
+        }
     }
-    Ok(reviewed)
 }
 fn preview_inner(ctx: &Context, selected: &str) -> Result<Reviewed> {
     let original = snapshot(ctx)?;
@@ -1283,7 +1292,11 @@ fn apply_with_runner<R: Runner + Send + Sync + 'static>(
         .map(|b| std::mem::take(&mut b.history));
     let apply = || apply_reviewed(ctx, reviewed, runner, process_context, runtime);
     match history {
-        Some(mut history) => history.run(|| super::snapshot::with_repair_databases(apply)),
+        Some(mut history) => {
+            let result = history.run(|| super::snapshot::with_repair_databases(apply));
+            history.retain();
+            result
+        }
         None => apply(),
     }
 }

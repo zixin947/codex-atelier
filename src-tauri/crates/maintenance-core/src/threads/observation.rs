@@ -4,7 +4,6 @@ use super::{
     history, repair,
 };
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -106,7 +105,27 @@ pub struct RepairHistory {
 thread_local! {
     static BATCH: RefCell<Option<RepairHistory>> = const { RefCell::new(None) };
 }
+/// Summaries the last diagnose/preview/apply left behind, handed to the next one
+/// within a ticket's lifetime. Entries keep the per-file rule: only the identical
+/// version (device, inode, length, mtime, ctime) with the same base-target set.
+static RETAINED: std::sync::Mutex<Option<(std::time::Instant, RepairHistory)>> =
+    std::sync::Mutex::new(None);
+const RETAIN_FOR: std::time::Duration = std::time::Duration::from_secs(300);
 impl RepairHistory {
+    pub fn resume() -> Self {
+        RETAINED
+            .lock()
+            .ok()
+            .and_then(|mut retained| retained.take())
+            .filter(|(at, _)| at.elapsed() < RETAIN_FOR)
+            .map(|(_, history)| history)
+            .unwrap_or_default()
+    }
+    pub fn retain(self) {
+        if let Ok(mut retained) = RETAINED.lock() {
+            *retained = Some((std::time::Instant::now(), self));
+        }
+    }
     pub fn run<T>(&mut self, f: impl FnOnce() -> T) -> T {
         struct Reset<'a>(&'a mut RepairHistory, Option<RepairHistory>);
         impl Drop for Reset<'_> {
@@ -150,7 +169,8 @@ pub fn repair_record_starts(path: &Path, original: &[u8]) -> Option<[Option<usiz
     }
     let physical = fs::canonicalize(path).ok()?;
     let (summary, hash) = reusable(&physical, &stamp(&physical).ok()?)?;
-    (hash == <[u8; 32]>::from(Sha256::digest(original))).then_some(summary.positions)
+    (ring::digest::digest(&ring::digest::SHA256, original).as_ref() == hash.as_slice())
+        .then_some(summary.positions)
 }
 pub(super) fn read_for_repair(path: &Path) -> Option<Result<Rc<Observation>, String>> {
     // Use the native standalone parser to report candidate errors verbatim.
@@ -231,10 +251,24 @@ fn live_appends(path: &Path) -> bool {
 fn appended(before: &Stamp, now: &Stamp) -> bool {
     before.identity.0 == now.identity.0 && before.identity.1 == now.identity.1 && now.len >= before.len
 }
-#[derive(Default)]
+/// SHA-256 through ring, which uses the CPU's SHA instructions (ARMv8 SHA2, SHA-NI):
+/// about 7x the portable sha2 build on Apple Silicon over full-history scans.
 struct Prefix {
-    hasher: Sha256,
+    hasher: ring::digest::Context,
     len: u64,
+}
+impl Default for Prefix {
+    fn default() -> Self {
+        Self {
+            hasher: ring::digest::Context::new(&ring::digest::SHA256),
+            len: 0,
+        }
+    }
+}
+impl Prefix {
+    fn finish(self) -> [u8; 32] {
+        self.hasher.finish().as_ref().try_into().expect("SHA-256 digest is 32 bytes")
+    }
 }
 /// Hashes every byte pulled from the file, so the digest covers exactly what was scanned.
 struct Hashing<R> {
@@ -252,13 +286,14 @@ impl<R: std::io::Read> std::io::Read for Hashing<R> {
 }
 fn prefix_matches(path: &Path, len: u64, digest: &[u8; 32]) -> Result<bool, String> {
     use std::io::Read;
-    let mut hasher = Sha256::new();
-    let copied = std::io::copy(
-        &mut fs::File::open(path).map_err(|e| e.to_string())?.take(len),
-        &mut hasher,
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(copied == len && hasher.finalize().as_slice() == digest)
+    let prefix = Rc::new(RefCell::new(Prefix::default()));
+    let mut hashing = Hashing {
+        inner: fs::File::open(path).map_err(|e| e.to_string())?.take(len),
+        prefix: prefix.clone(),
+    };
+    let copied = std::io::copy(&mut hashing, &mut std::io::sink()).map_err(|e| e.to_string())?;
+    let streamed = std::mem::take(&mut *prefix.borrow_mut());
+    Ok(copied == len && &streamed.finish() == digest)
 }
 /// A stamped prefix that ends inside a record being written is not a stable observation.
 fn ends_on_record(path: &Path, len: u64) -> Result<bool, String> {
@@ -520,11 +555,12 @@ pub fn read(path: &Path) -> Option<Result<Rc<Observation>, String>> {
             c.summary_bytes += result.as_ref().map_or(0, |v| v.summary_bytes);
             if let Some(prefix) = prefix {
                 let prefix = std::mem::take(&mut *prefix.borrow_mut());
-                let hash = prefix.hasher.finalize().into();
+                let len = prefix.len;
+                let hash = prefix.finish();
                 if live {
-                    c.prefixes.insert(physical.clone(), (prefix.len, hash));
+                    c.prefixes.insert(physical.clone(), (len, hash));
                 }
-                if remember && prefix.len == before.len && stamp(&physical).as_ref() == Ok(&before)
+                if remember && len == before.len && stamp(&physical).as_ref() == Ok(&before)
                 {
                     if let Ok(o) = &result {
                         if o.complete
