@@ -317,7 +317,7 @@ pub(super) fn inspect(ctx: &Context) -> Vec<DiagnosticItem> {
     match select_inner(ctx, false) {
         Ok(p) => IDS.into_iter().map(|id| {
             let count=if id==IDS[0] { p.db_ids.len() } else { p.rollout_ids.len() };
-            DiagnosticItem { id:id.into(),group:"runtime".into(),label:(if count==0 {if id==IDS[0] {"未发现失效的旧版工具线程 provider".to_string()} else {format!("未发现失效的旧版工具 Rollout provider（已检查 {count} 个）")}} else {if id==IDS[0] {format!("{count} 条主线程引用了失效的旧版工具 provider")} else {format!("{count} 个 Rollout 引用了失效的旧版工具 provider")}}),status:if count==0 {"ok"} else {"error"}.into(),detail:if id==IDS[0] {"仅核对旧版工具管理的引用；其他原生、企业或自定义 provider 保持原样，不由本地定义缺失推断无效。".into()} else {format!("这些主线程在 Codex 中可能无法正常对话。修复会同步接管 DB 与 Rollout，保留原模型与推理档位；模型无法确证时拒绝接管。仅修复旧版工具残留；混合外部归属时停止，未确认的第三方任务不接管。示例：{count} 个")},fixable:count>0 }
+            DiagnosticItem { id:id.into(),group:"runtime".into(),label:(if count==0 {if id==IDS[0] {"未发现失效的旧版工具线程 provider".to_string()} else {format!("未发现失效的旧版工具 Rollout provider（已检查 {count} 个）")}} else {if id==IDS[0] {format!("{count} 条主线程引用了失效的旧版工具 provider")} else {format!("{count} 个 Rollout 引用了失效的旧版工具 provider")}}),status:if count==0 {"ok"} else {"error"}.into(),detail:if id==IDS[0] {"仅核对旧版工具管理的引用；其他原生、企业或自定义 provider 保持原样，不由本地定义缺失推断无效。".into()} else {format!("这些主线程在 Codex 中可能无法正常对话。修复会同步接管 DB 与 Rollout，保留仍有效的官方模型，否则回落当前官方默认模型。仅修复旧版工具残留；混合外部归属时停止，未确认的第三方任务不接管。示例：{count} 个")},fixable:count>0 }
         }).collect(),
         Err(e) => IDS.into_iter().map(|id|DiagnosticItem { id:id.into(),group:"runtime".into(),label:"无法完整读取线程数据库".into(),status:"warning".into(),detail:e.clone(),fixable:false }).collect(),
     }
@@ -484,11 +484,14 @@ fn build(
                 models.push(s);
             }
         }
-        let model = models.first().copied().ok_or("原线程模型缺失，无法确证，未修改任何线程")?;
-        if models.iter().any(|m| *m != model) || !official.models.contains(model) {
-            return Err(format!("线程 {id} 原模型无法由官方目录确证或元数据不一致，拒绝替换模型"));
-        }
-        let model = model.to_owned();
+        // orphan_model_candidates_try_fold @10050efb4 + fix C:4812-4852: keep the first
+        // candidate the official catalog still offers, otherwise the catalog default.
+        let model = models
+            .into_iter()
+            .find(|m| official.models.contains(*m))
+            .map(str::to_owned)
+            .or_else(|| official.default.clone())
+            .ok_or_else(|| format!("当前原生目录没有可用的修复模型，无法接管线程 {id}；未修改任何线程"))?;
         let definition = official
             .raw
             .iter()
@@ -517,20 +520,36 @@ fn build(
                 preferences.push(s);
             }
         }
-        let effort = preferences.first().copied();
-        if preferences.iter().any(|s| Some(*s) != effort)
-            || effort.is_some_and(|s| !efforts.contains(s))
-        {
-            return Err(format!("线程 {id} 原推理档位无法确证或元数据不一致，未修改任何线程"));
-        }
-        let effort = effort.map(str::to_owned);
+        // orphan_effort_candidates_try_fold @10050e110 + fix C:5103.
+        let effort = preferences
+            .into_iter()
+            .find(|s| efforts.contains(s))
+            .or_else(|| {
+                definition["defaultReasoningEffort"]
+                    .as_str()
+                    .filter(|s| efforts.contains(s))
+            })
+            .map(str::to_owned)
+            .ok_or_else(|| format!("线程 {id} 的目标模型 {model} 没有可验证的受支持推理档位，未修改任何线程"))?;
         let mut patches = BTreeMap::new();
         for i in [Some(first), Some(last), settings].into_iter().flatten() {
             let mut v = rs[i].value.clone();
             if Some(i) == settings {
-                v["payload"]["thread_settings"]["model_provider_id"] = official.provider.clone().into();
+                // Atelier 适配：新版 Codex 续聊以最新 thread_settings_applied 为准（原版不改这条），
+                // 只改它已有的 provider/模型/档位字段，使回落结果真正生效。
+                let t = &mut v["payload"]["thread_settings"];
+                t["model_provider_id"] = official.provider.clone().into();
+                if t.get("model").is_some() {
+                    t["model"] = model.clone().into();
+                }
+                if t.get("reasoning_effort").is_some() {
+                    t["reasoning_effort"] = effort.clone().into();
+                }
             } else {
+                // apply_thread_metadata_rollout_adoption @1008ca4d0: provider、model、model_reasoning_effort。
                 v["payload"]["model_provider"] = official.provider.clone().into();
+                v["payload"]["model"] = model.clone().into();
+                v["payload"]["model_reasoning_effort"] = effort.clone().into();
             }
             let fitted = core::repair::fit_record(
                 &logical[rs[i].begin..rs[i].end],
@@ -555,7 +574,7 @@ fn build(
             provider: official.provider.clone(),
             before,
             model: model.clone(),
-            effort: effort.clone(),
+            effort: Some(effort.clone()),
         }));
     }
     validate(ctx, &selection)?;
@@ -607,7 +626,7 @@ fn build(
     })
 }
 pub(super) fn preview_lines(p: &Prepared) -> Vec<String> {
-    let mut lines=vec![format!("仅接管 {} 条已选失效受管主线程、{} 个历史文件；恢复已验证的当前官方 Provider，保留原模型与推理档位",p.rows.len(),p.files.len())];
+    let mut lines=vec![format!("仅接管 {} 条已选失效受管主线程、{} 个历史文件；恢复已验证的当前官方 Provider，保留目录内有效模型，否则使用实际官方默认模型",p.rows.len(),p.files.len())];
     lines.extend(p.rows.iter().map(|r| {
         format!(
             "线程 {}：{} → {}；model {} → {}",
@@ -632,12 +651,24 @@ pub(super) fn validate_plan(ctx: &Context, p: &Prepared) -> Result<()> {
 fn update(conn: &rusqlite::Connection, r: &RowEffect, forward: bool) -> Result<()> {
     use rusqlite::types::Value as Sql;
     let old = &r.before;
-    let sets = vec!["model_provider=?1".to_string()];
+    let mut sets = vec!["model_provider=?1".to_string()];
     let mut values = vec![Sql::Text(if forward {
         r.provider.clone()
     } else {
         old.provider.clone().unwrap_or_default()
     })];
+    let adopted_model = Sql::Text(r.model.clone());
+    let original_model = || old.model.clone().map(Sql::Text).unwrap_or(Sql::Null);
+    let adopted_effort = || r.effort.clone().map(Sql::Text).unwrap_or(Sql::Null);
+    let original_effort = || old.reasoning_effort.clone().map(Sql::Text).unwrap_or(Sql::Null);
+    if old.has_model_column {
+        values.push(if forward { adopted_model.clone() } else { original_model() });
+        sets.push(format!("model=?{}", values.len()));
+    }
+    if old.has_effort_column {
+        values.push(if forward { adopted_effort() } else { original_effort() });
+        sets.push(format!("reasoning_effort=?{}", values.len()));
+    }
     let id = values.len() + 1;
     values.push(Sql::Text(old.id.clone()));
     let provider = values.len() + 1;
@@ -653,12 +684,12 @@ fn update(conn: &rusqlite::Connection, r: &RowEffect, forward: bool) -> Result<(
     ];
     if old.has_model_column {
         let n = values.len() + 1;
-        values.push(old.model.clone().map(Sql::Text).unwrap_or(Sql::Null));
+        values.push(if forward { original_model() } else { adopted_model });
         where_clauses.push(format!("model IS ?{n}"));
     }
     if old.has_effort_column {
         let n = values.len() + 1;
-        values.push(old.reasoning_effort.clone().map(Sql::Text).unwrap_or(Sql::Null));
+        values.push(if forward { original_effort() } else { adopted_effort() });
         where_clauses.push(format!("reasoning_effort IS ?{n}"));
     }
     let n = conn
@@ -785,7 +816,7 @@ pub(super) fn apply_verified(
                             |row| row.get(0),
                         )
                         .map_err(err)?;
-                    if model != r.before.model {
+                    if model.as_deref() != Some(r.model.as_str()) {
                         return Err("adopted model verification failed".into());
                     }
                 }
@@ -793,7 +824,7 @@ pub(super) fn apply_verified(
                     let effort: Option<String> = c.query_row(
                         "SELECT reasoning_effort FROM threads WHERE id=?1", [&r.before.id], |row| row.get(0)
                     ).map_err(err)?;
-                    if effort != r.before.reasoning_effort {
+                    if effort != r.effort {
                         return Err("adopted effort verification failed".into());
                     }
                 }

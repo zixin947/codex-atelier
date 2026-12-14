@@ -526,13 +526,45 @@ fn official_alias_is_preserved_through_preview_apply_and_recovery() {
     assert!(select(&f.ctx).unwrap().rows.is_empty());
 }
 #[test]
-fn unknown_model_and_custom_catalog_refuse_without_writes() {
+fn unknown_model_falls_back_to_the_catalog_default_like_the_original() {
+    // orphan_model_candidates_try_fold @10050efb4 + C:4812-4852：原模型不在官方目录时
+    // 回落目录默认模型（常量「否则回落当前官方默认模型」@0x15209d3）；DB 与 rollout 一起改。
     let f = Fixture::new();
-    let path = f.row("orphan", "atelier_deleted", "atelier_deleted", "bad-model");
+    let path = f.row("orphan", "aimami_relay_deleted", "aimami_relay_deleted", "bad-model");
+    let p = prepare_with_catalog(&f.ctx, &official()).unwrap();
+    let guard = super::super::repair::acquire(&f.ctx).unwrap();
+    apply(&f.ctx, &p, &f.base.join("backup"), &guard).unwrap();
+    assert_eq!(f.state("orphan"), ("openai".into(), "gpt-default".into()));
+    let bytes = fs::read(&path).unwrap();
+    let rs = records(&bytes);
+    assert_eq!(rs[0].value["payload"]["model_provider"], "openai");
+    assert_eq!(rs[0].value["payload"]["model"], "gpt-default");
+    assert_eq!(rs[0].value["payload"]["model_reasoning_effort"], "medium");
+    assert_eq!(rs[1].value["payload"]["message"], "preserve exact body");
+}
+#[test]
+fn no_usable_model_or_effort_refuses_with_the_original_text() {
+    let f = Fixture::new();
+    let path = f.row("orphan", "aimami_relay_deleted", "aimami_relay_deleted", "bad-model");
     let before = fs::read(&path).unwrap();
-    assert!(prepare_with_catalog(&f.ctx, &official()).err().unwrap().contains("拒绝替换模型"));
+    let mut c = official();
+    c.default = None;
+    assert_eq!(
+        build(&f.ctx, select(&f.ctx).unwrap(), &c).err().unwrap(),
+        "当前原生目录没有可用的修复模型，无法接管线程 orphan；未修改任何线程"
+    );
+    let mut c = official();
+    c.raw[1]["supportedReasoningEfforts"] = json!([]);
+    assert_eq!(
+        build(&f.ctx, select(&f.ctx).unwrap(), &c).err().unwrap(),
+        "线程 orphan 的目标模型 gpt-default 没有可验证的受支持推理档位，未修改任何线程"
+    );
     assert_eq!(fs::read(path).unwrap(), before);
-    assert_eq!(f.state("orphan"), ("atelier_deleted".into(), "bad-model".into()));
+    assert_eq!(f.state("orphan"), ("aimami_relay_deleted".into(), "bad-model".into()));
+}
+#[test]
+fn custom_catalog_source_refuses_before_listing_models() {
+    let f = Fixture::new();
     for value in [json!("/synthetic/custom.json"), json!("")] {
         let mut rpc = FakeRpc { expected: VecDeque::from([("config/read", json!({"includeLayers":true}),
             json!({"config":{"model_provider":"openai", "model_catalog_json":value}}))]) };
@@ -590,4 +622,22 @@ fn protected_growth_rejects_entire_plan_without_changing_history_or_database() {
     assert!(error.contains("protected"));
     assert_eq!(fs::read(path).unwrap(), original);
     assert_eq!(fs::read(&f.db).unwrap(), database);
+}
+#[test]
+fn fallback_also_reaches_the_latest_thread_settings_fields_it_already_has() {
+    // 新版 Codex 续聊以最新 thread_settings_applied 为准；只改其中已有的字段。
+    let f = Fixture::new();
+    let path = f.row("orphan", "aimami_relay_deleted", "aimami_relay_deleted", "bad-model");
+    let mut bytes = fs::read(&path).unwrap();
+    let settings = json!({"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model_provider_id":"aimami_relay_deleted","model":"bad-model","reasoning_effort":"medium"}}});
+    bytes.extend(format!("{settings}\n").as_bytes());
+    fs::write(&path, &bytes).unwrap();
+    let p = prepare_with_catalog(&f.ctx, &official()).unwrap();
+    let guard = super::super::repair::acquire(&f.ctx).unwrap();
+    apply(&f.ctx, &p, &f.base.join("backup"), &guard).unwrap();
+    let after = fs::read(&path).unwrap();
+    let rs = records(&after);
+    let t = &rs[2].value["payload"]["thread_settings"];
+    assert_eq!((t["model_provider_id"].as_str(), t["model"].as_str(), t["reasoning_effort"].as_str()), (Some("openai"), Some("gpt-default"), Some("medium")));
+    assert_eq!(t.as_object().unwrap().len(), 3, "不得新增字段");
 }
