@@ -489,8 +489,11 @@ pub(super) fn acquire(ctx: &Context) -> Result<MutationGuard> {
     guard.validate(ctx)?;
     Ok(guard)
 }
+/// 不含 5 分钟确认时限：时限只约束「预览 → 用户确认」，由各入口检查
+/// （`apply`、`apply_under_manager`、批次入口）；批次中后执行的普通阶段直接走
+/// `apply_body`，不能因整个批次耗时长而让自己的子票据过期。
 fn validate_apply_context(ctx: &Context, t: &Ticket, reject_transition: bool) -> Result<()> {
-    validate_apply_context_inner(ctx, t, reject_transition, true)
+    validate_apply_state(ctx, t, reject_transition, true)
 }
 
 /// `require_quiet` 为真时，Desktop 仍在运行即中止。
@@ -501,9 +504,21 @@ fn validate_apply_context_inner(
     reject_transition: bool,
     require_quiet: bool,
 ) -> Result<()> {
+    validate_confirmation_window(t)?;
+    validate_apply_state(ctx, t, reject_transition, require_quiet)
+}
+fn validate_confirmation_window(t: &Ticket) -> Result<()> {
     if now_ms().saturating_sub(t.created_at) > 300_000 {
         return Err("修复预览已过期，请重新检测".into());
     }
+    Ok(())
+}
+fn validate_apply_state(
+    ctx: &Context,
+    t: &Ticket,
+    reject_transition: bool,
+    require_quiet: bool,
+) -> Result<()> {
     if ctx.home != t.home || ctx.app_root != t.app_root {
         return Err("修复目标目录已变化".into());
     }
@@ -570,6 +585,7 @@ pub(super) fn apply_under_manager(
     t: Ticket,
     guard: &MutationGuard,
 ) -> Result<DiagnosticFixResult> {
+    validate_confirmation_window(&t)?;
     apply_body(ctx, t, guard)
 }
 /// Read-only validation of every source in the original ticket. The batch calls
@@ -1327,7 +1343,8 @@ pub(super) fn apply_ordinary_after_approved_prefix(
         }
         rebased.config_hash = after.map(|(_, h, _)| h).unwrap_or_else(|| "absent".into());
     }
-    apply_under_manager(ctx, rebased, guard)
+    // 确认时限已由批次入口检查；这里只核对目录、转换态与源指纹。
+    apply_body(ctx, rebased, guard)
 }
 
 pub(super) struct PreparedOrdinary {

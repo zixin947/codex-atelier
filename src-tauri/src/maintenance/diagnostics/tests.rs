@@ -1311,3 +1311,29 @@ fn every_label_matches_the_public_display_text() {
     }
     assert_eq!(r.items.len(), expected.len());
 }
+#[test]
+fn confirmation_window_is_checked_at_entry_not_by_later_batch_stages() {
+    // 5 分钟时限只约束「预览 → 确认」。批次里靠后的普通阶段在确认很久之后才执行，
+    // 不能因此让自己的子票据过期；外部改动仍由源指纹拦截。
+    let f = Fixture::new();
+    f.config("model='fixture'\n");
+    let manifest = f.ctx.home.join("codexmate/relay/thread-router-migrations/current.json");
+    fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    fs::write(&manifest, "{}\n").unwrap();
+    let stale = |f: &Fixture| {
+        let mut t = repair::preview(&f.ctx, "residual_manifest").unwrap();
+        t.created_at -= 600_000;
+        t
+    };
+    let entry = repair::apply(&f.ctx, stale(&f)).unwrap_err();
+    assert!(entry.contains("修复预览已过期"), "{entry}");
+    let guard = repair::acquire(&f.ctx).unwrap();
+    let single = repair::apply_under_manager(&f.ctx, stale(&f), &guard).unwrap_err();
+    assert!(single.contains("修复预览已过期"), "{single}");
+    assert!(manifest.exists());
+    let prefix = super::native_threads::ApprovedThreadEffects::default();
+    let staged =
+        repair::apply_ordinary_after_approved_prefix(&f.ctx, &stale(&f), &guard, &prefix).unwrap();
+    assert_eq!(staged.fixed_ids, vec!["residual_manifest"], "{staged:?}");
+    assert!(!manifest.exists());
+}

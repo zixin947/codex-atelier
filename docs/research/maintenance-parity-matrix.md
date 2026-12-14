@@ -20,7 +20,7 @@ FixResult        { fixedIds, failedIds, details }
 
 `status` 取值只有 `ok` / `warning` / `error`（`0x130cbbc` 起为 `warning` + `error`；`ok_item` 写 0）。不存在 `skipped`，见第六节「状态取值」。
 
-## 二、过渡态包装（已确认，Atelier 尚未实现）
+## 二、过渡态包装（已确认，已实现）
 
 智能路由切换期间，条目 label 会被整体包裹，而不是只在顶部提示：
 
@@ -33,6 +33,8 @@ FixResult        { fixedIds, failedIds, details }
 证据：`0x130e015`、`0x130e02b`、`0x130e045` 等条目 id 之后连续出现该模板，末尾接 `原始检测: ` 再拼原始 label。
 
 含义：过渡态的条目 `fixable` 必须为假，且不参与「全部修复」计数。
+
+Atelier：`DiagnosticDialog.vue` 在 `transitionInFlight` 时按该模板改写每行 label，修复计数归零。
 
 ## 三、分组（原版前端分组表，29 项具名 + 6 项回退 runtime）
 
@@ -106,28 +108,23 @@ FixResult        { fixedIds, failedIds, details }
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `codex_home_writable` | 文件系统正常（剩余 N） / 文件系统正常（空间检测不可用） / 文件系统异常（N 处问题） / 只读 / 目录不存在 / 目录不可写 / 磁盘空间严重偏低（剩余 N） / 磁盘空间严重不足（剩余 N） | 空间阈值：不足 1 GB 时普通读写仍可能成功，但批量线程迁移会在写入前单独校验所需临时空间；不足 100 MB 请尽快清理；不足 10 MB 时 ChatGPT 和 AiMaMi 可能无法安全写入数据。state_5.sqlite 无法以…模式打开：… | `0x130d87c`、`0x101520587`、`0x101520c36`、`0x101520c0d`、`0x101520bea`、`0x130e4e9`、`0x10152055b` |
 
-## 五、修复序列（来自 08 号裁定文档与 fix_all.asm）
+## 五、修复序列（fix_all @`0x1003a69d8`，2026-12-13 逐段核对）
 
-`fix_all` 的执行顺序（证据：`asm/fix_all.asm` 的 `bl` 序列）：
+旧版本节依据 08 号文档和 `0x130dfea` 常量写的「派发顺序」不是 fix_all 的执行顺序，已作废。逐段核对反编译后的实际顺序：
 
-1. `run_diagnostics_with_mode`（先跑一次诊断）
-2. `fix_requires_quiet_window`（判定是否需要 ChatGPT 静默窗口）
-3. 直接修复三项：`fix_auth_integrity`、`fix_router_unlock_auth_residue`、`fix_takeover_backup_orphan`
-4. 条件 step 修复五项：`config_toml_syntax`（含 fix-db-orphan 抢救注释）、`catalog_integrity`、`residual_manifest`/`config_stale`、`router_http_contract`、`catalog_path_validity`
-5. 复检一次 `run_diagnostics_with_mode`
-6. 过滤已解决项
-7. `fix_orphan_thread_providers`（需要静默窗口）
-8. 剩余项逐项派发给 `RepairAudit::fix` 主分发器
+1. 跑一次 `run_diagnostics_with_mode`。
+2. 组待修集合：`fixable`（+0x60 字节）为真且 status（+0x18 String）不是 `ok`。集合为空时返回「所有项目正常，无需修复」。
+3. `fix_requires_quiet_window` 判定静默窗口。
+4. 直接修复，各自只在集合内才执行：`auth_integrity` → `router_unlock_auth_residue` → `takeover_backup_orphan`。
+5. 配置步骤（fixId `prepare_config`），各自只在集合内才执行：`config_toml_syntax` → `config_third_party` → `config_profile_conflict` → `config_stale`。`config_stale` 步骤把 resync 与路由开启标志（`*(param_3+0x16c)`）做或运算。`router_http_contract`、`catalog_*` 并入最后唯一一次 resync，不单独派发。
+6. 孤儿收养（@`0x1003a9284`）：集合含 `db_orphan_providers` 或 `rollout_orphan_providers` 时调 `RepairAudit::fix`，传入可能缺席的预备目录（param_7）。失败只记「orphan thread adoption: {e}」并继续。
+7. 11 个普通项，顺序取 rodata `@0x10181b9d0`（已解码，与 Atelier `ORDINARY_ORDER` 一致）：`thread_missing_rollouts`、`thread_provider_consistency`、`thread_model_catalog_consistency`、`thread_poisoned_instructions`、`thread_response_item_ids`、`legacy_migrated_threads`、`residual_manifest`、`residual_cache`、`config_global_validity`、`project_state_integrity`、`state_db_relocation`。
 
-派发顺序常量（`0x130dfea`）：
+其它结论：
 
-```text
-router_postcondition → config_profile_conflict → takeover_backup_orphan →
-router_unlock_auth_residue → thread_missing_rollouts → thread_provider_consistency →
-thread_model_catalog_consistency → thread_poisoned_instructions →
-thread_response_item_ids → legacy_migrated_threads → config_global_validity →
-project_state_integrity
-```
+- `.fix-db-orphan.` 只出现在 FnMut 闭包 @`0x1003d4060` 里，用于按文件名过滤（StrSearcher），不是独立步骤。
+- Manager @`0x100683244` 在全部修复模式下，目录准备失败只产生警告（常量 `0x151f356`「孤儿任务目录准备未完成」），不中止批次。
+- resync 后复检仍异常时，原版按项追加「: resync 后复查仍异常」（`0x1522c3c`）。
 
 ## 六、与 Atelier 现状的差异清单
 
@@ -157,7 +154,7 @@ project_state_integrity
 
 ## 七、未恢复与待用户裁定的部分
 
-### 7.1 `router_postcondition`：提交确认条件（待用户裁定）
+### 7.1 `router_postcondition`：提交确认条件（已裁定 A3 / B2 / C1）
 
 原版流程（`run_diagnostics_with_mode` @`0x10037e464` C:1333-1570）：
 
@@ -166,23 +163,22 @@ project_state_integrity
    - config_stale 为 ok：issues 为空 → ok「RouterOn 目标态稳定」或「NativeOff 目标态稳定」；不为空 → 路由启用时 error、关闭时 warning，label「路由目标态存在 {n} 项偏差」（`0x101520b52`），detail 为 issues 以「；」拼接。
    - config_stale 不是 ok：先剔除配置维度的 issue（偏差交给 config_stale 报）；剩余为空 → ok「目标态非配置维度稳定（配置偏差由 config_stale 报告）」（`0x10130e4a2`）；否则同上报偏差。
 
-Atelier 现状（`native_manager.rs` `augment_report`）：调 `verify(…, Depth::Full)`，label 是自写的「路由完整目标状态」；有 issue 就报 error；不读 `commit_pending`；不与 config_stale 联动；group 写的是 `config`，但原版前端分组表没有这一项，应回退到 runtime。基础报告（`inspect::run`）里这一项的 label 已经是原版常量。
+裁定与实现（`native_manager.rs` `router_postcondition`）：
 
-需要裁定：
-
-- A. 「提交仍待确认」看哪份转换记录：A1 只看原生记录 `codexmate/relay`（原版字面）；A2 只看 Atelier 网关记录 `app_root/gateway`；A3 任一处于 `committing` 就报（建议：两种路由都走提交流程，任一份未确认都不应自动启动 ChatGPT）。
-- B. 转换记录读取失败：B1 照原版忽略错误继续判定；B2 报 warning「路由提交状态无法确认」（建议，对应红线 4）。
-- C. 不变量集合：C1 用 Atelier 现有 `verify`，以 `InvariantDim::Config` 作为「配置维度」（建议）；C2 只在原生路由下运行原版 `verify_invariants_with_depth`，它目前未恢复。
-- D. fixable：原版 pending 和偏差都是 1；Atelier 现在还要求 `s.router.is_some()`。
+- A3：原生记录 `codexmate/relay` 与 Atelier 网关记录 `app_root/gateway` 任一处于 `committing` 就报「路由提交仍待确认」。
+- B2：转换记录读取失败报 warning「路由提交状态无法确认」，不当作已提交。
+- C1：不变量用 Atelier 现有 `verify(…, Depth::Full)`，`InvariantDim::Config` 视为配置维度，与 `config_stale` 联动的分支和 label 取原版常量；group 回退 runtime。
+- D：fixable 只在能建出修复计划时为真（不再写死 1，也不再只看 `s.router.is_some()`）。
+- 路由关闭时，Atelier 契约与原生关闭态两套复检都会跑线程 provider 检查；合并时相同偏差只计一次（2026-12-13 修正，此前同一条偏差会报「2 项偏差」）。
 
 证据：`decomp-run_diagnostics_with_mode.c:1333-1570`；`evidence/manager/ensure_pending_commit_matches.c`、`manager_has_confirmed_target_state.c`、`asm/report-predicates.asm`。
 
-### 7.2 `project_state_integrity`：索引算法适用范围（待用户裁定）
+### 7.2 `project_state_integrity`：索引算法适用范围（已裁定 P1）
 
 - 1.2.7 的旧版全局索引算法已在 core 恢复并接入生产检测：单活动库评分、roots/hints 合成、cwd 回填（`evidence/project-state/README.md`；check @`0x100391c44` / fix @`0x10038e4b8`，`project_state.rs` 的 `diagnostic` 调 core `check_project_state_integrity`）。
 - 待裁定的是新版 Desktop 的账号隔离项目格式（`electron-owner-value:<字段>:<owner>`、`electron-renderer-content-owner` 等键）。1.2.7 不认识这种格式；Atelier 的证据来自 Desktop app.asar，不来自 AiMaMi 二进制。当前做法：检测到该格式就进只读的 `project_state/account.rs` 分支（核对 owner 与当前 auth、核对已迁移的项目库），不修复；核对失败报 warning「Codex 项目索引无法读取」。
 - 选项：
-  - P1 保持现状，只读核对、不修复（建议）。
+  - P1 保持现状，只读核对、不修复（已采用）。
   - P2 视为不适用，直接 ok（符合原版「跳过=ok」的口径，但不再核对账号归属）。
   - P3 照 1.2.7 旧算法体检和重建：会把账号隔离字段改写成全局索引，可能破坏真实项目数据，不建议。
   - P4 依据 app.asar 证据为新格式另做修复：超出 1.2.7 对齐范围，需要另开任务。
@@ -192,8 +188,8 @@ Atelier 现状（`native_manager.rs` `augment_report`）：调 `verify(…, Dept
 1. `router_http_contract` 的契约细项：分支和 label 已对齐 `check_router_http_contract` @`0x100387550`；细项清单（端口、`env_key=ATELIER_GATEWAY_TOKEN`、`/v1` 等）是 Atelier 网关契约，原版 aimai1 的细项没有逐条恢复。
 2. `thread_response_item_ids` 的示例取值：示例取前 5 个、以「、」连接（C:2686-3016），Atelier 用线程 id；`from_iter` 闭包具体取哪个字段没有逐行核对。
 3. `thread_history_integrity` 的第二个「部分检查」标志（C:1588 的 `local_270`）字段含义没有识别，Atelier 把线程窗口截断并入这一分支。
-4. 12 项 step 修复各自的前置条件，尤其 `config_toml_syntax.fix-db-orphan` 的触发条件（修复侧，本轮未动）。
-5. `fix_requires_quiet_window` 的精确 ID → 0/1/2 表没有与当前 id 集合逐项核对（修复侧，本轮未动）。
+4. ~~12 项 step 修复各自的前置条件~~：已解决，见第五节。`.fix-db-orphan.` 不是步骤，只是文件名过滤闭包。
+5. ~~`fix_requires_quiet_window` 的 ID 表~~：已解决。把 @`0x10037d594` 的机器码连同跳转表原样执行，逐个 id 取得返回值，固定在 `policy.rs` 的 `quiet_window_parity` 测试里，与当前实现逐项一致。唯一差异是 `thread_history_integrity`：原版返回 2（未知，原版不修历史），Atelier 的历史恢复会改写 rollout，所以要求静默窗口。
 
 ## 2026-11-12 实机修复与范围调整
 
@@ -241,8 +237,8 @@ Atelier 现状（`native_manager.rs` `augment_report`）：调 `verify(…, Dept
 | 28 | `codex_process_state` | 已对齐（前期） | `0x130dc26`、`0x1015208e2` | — |
 | 29 | `state_db_relocation` | 已对齐（本轮） | C:4858-5230 | 备份路径写 Atelier 的 `maintenance/state-db-backups/`（原版为 `relay/state-db-backups/`） |
 | 30 | `router_recovery_record` | 已对齐（本轮） | `ensure_recovery_records_allowed` @`0x10033ba1c`；C:874-960 | 另对 Atelier 网关转换记录做 `read_checked`；在途记录只影响 `transitionInFlight` |
-| 31 | `router_postcondition` | 未恢复（待用户裁定） | C:1333-1570 | 见 7.1 |
-| 32 | `project_state_integrity` | 旧格式已对齐；账号隔离新格式待用户裁定 | @`0x100391c44` / `evidence/project-state/` | 见 7.2 |
+| 31 | `router_postcondition` | 已对齐（2026-12-13，按 7.1 裁定） | C:1333-1570 | 见 7.1 |
+| 32 | `project_state_integrity` | 旧格式已对齐；账号隔离新格式按 P1 只读核对 | @`0x100391c44` / `evidence/project-state/` | 见 7.2 |
 | 33 | `native_off_invalid_openai_thread_models` | 已对齐（本轮） | C:2040-2610 | 有残留时按原版报 ok，label 带计数，不提供修复 |
 | 34 | `codex_home_writable` | 已对齐（前期） | `0x130d87c`、`0x101520587` 等 | — |
 
@@ -253,7 +249,17 @@ Atelier 现状（`native_manager.rs` `augment_report`）：调 `verify(…, Dept
 打包版在 Codex Desktop 与 T3 Code 同时使用 `~/.codex` 的情况下实测。修复前已对整个 `~/.codex` 做 APFS 克隆和三个 SQLite 的一致性备份（`manual-backups/codex-20261213-214606/`）。
 
 1. **诊断永远转圈**：活跃 rollout 被持续追加，严格观察在 `validate()` 报「history changed during observation」，整轮作废。只读报告改为容忍追加：普通 `.jsonl` 只读到打点时的长度，读完后若同一 inode 只增长且前缀落在记录边界则接受；`validate()` 对增长过的文件重算已读前缀的 SHA-256，不一致（原地改写、截断）仍判失败；`.zst` 不容忍任何变化。修复的预览与写入仍走严格观察。实测诊断 2.6 秒完成。
-2. **官方 provider 别名**：用户配置 `model_provider = "openai_https"`（`requires_openai_auth`、无 base_url，`native_off_provider_target` 验证为官方）。原版只认字面 `openai`，221 条活跃线程全部被跳过，16 条缺历史文件的线程报「完整」。现在仅 #17 的候选集合额外接受该别名；#19 provider 收敛仍只认 `openai`，不会把 `openai_https` 改写成 `openai`。
+2. **官方 provider 别名**：用户配置 `model_provider = "openai_https"`（`requires_openai_auth`、无 base_url，`native_off_provider_target` 验证为官方）。原版只认字面 `openai`，221 条活跃线程全部被跳过，16 条缺历史文件的线程报「完整」。现在仅 #17 的候选集合额外接受该别名；#19 provider 收敛仍只认 `openai`，不会把 `openai_https` 改写成 `openai`。路由复检（`inspect_validated_provider_target`）里，别名只用来确认配置指向官方端点；线程比对同样只认 `openai`，历史写着别名的线程按原生门限（`0x1008b799c`）跳过（2026-12-13 克隆实测后修正，见下节）。
 3. **null 系统提示**：官方 Codex（cli 0.130–0.169）多数会话写 `base_instructions: null`，恢复时使用模型默认提示。原版判为缺失并用其它线程或最小兜底提示改写，会把 134 条正常线程钉死到无关提示。现在 null/缺键为健康；只有对象内文本为空才算缺失。
 4. **实机结果**：修复前 error 4 项（#17、#19 误报、#21 误报 134 条、#18）；修复 #17 隔离 16 条后，ChatGPT 自动退出（22:18:32）并重启（22:19:00），复检只剩 #18。
 5. **#18 剩余 1 条为真实缺失**：线程 `01a100f1-ad51-79a0-9f91-9a4640775484` 的分段 rollout（`<thread>_<segment>` 命名）继承自分段 `01a100fe-2d1d-71b2-a66b-2e657436666f`，该分段在磁盘、索引和所有备份中都不存在。38 个分段文件中其余 37 个引用均可解析。按原版语义不自动改写历史。
+
+## 2026-12-13 克隆注入实测：修复侧
+
+在 `cp -c -R ~/.codex` 得到的克隆里注入 8 类故障（第三方残留与 legacy profile、旧版 provider、孤儿 provider、缺历史文件、系统提示被清空、残留 manifest 等），打包版用 `CODEX_HOME` 指向克隆跑诊断和全部修复。真实 `~/.codex` 的关键文件指纹与测试前一致；克隆和注入原件（含凭据副本）已删除。
+
+1. **目录准备失败中止整批**：注入的 `profile = "missing_profile"` 让 Codex 的 `config/read` 失败，Atelier 在预览阶段就整体报错。原版只警告「孤儿任务目录准备未完成」，孤儿收养单独失败、其余照常（第五节第 6 步）。已修正，测试 `all_mode_orphan_catalog_failure_fails_only_the_orphan_adoption`。
+2. **批次中途误判过期**：普通项子票据在执行到该步时又按预览时间判一次 5 分钟时限，克隆冷读让批次跑了约 9 分钟，`residual_manifest` 报「修复预览已过期」。现在时限只在入口查（单项 `apply`、`apply_under_manager`、批次入口），批次内部的普通阶段不再重查；外部改动仍由源指纹拦截。测试 `confirmation_window_is_checked_at_entry_not_by_later_batch_stages`。
+3. **别名历史让批次后继复检失败**：配置用 `openai_https`，旧版工具孤儿线程的历史也写着 `openai_https`。#19 按原版跳过它，孤儿收养又失败时，路由关闭的后继复检却把别名折算成 `openai` 报 DB 偏差，整批作废，恢复也被拒绝（「需重新检测」）。现在复检与 #19、批次预审同一口径（见上节第 2 条）。测试 `alias_history_orphan_does_not_fail_the_native_off_resync_gate`、core `validated_alias_history_stays_outside_the_native_gate`。
+4. **与原版一致、不改**：`config_third_party` 注入的是 `[provider_router]` 表头段，原版修复只删根级键，复检仍异常并报「config_third_party: resync 后复查仍异常」；`thread_response_item_ids` 遇到需要扩展定长记录的 rollout 不可修复。
+5. **测试方法注意**：Atelier 用 `/usr/bin/open` 重启 ChatGPT 时会把自身环境变量传下去，带 `CODEX_HOME` 启动的 Atelier 会让重启的 ChatGPT 也指向克隆。克隆测试前要先手动退出 ChatGPT，结束后用不带 `CODEX_HOME` 的环境重新打开。

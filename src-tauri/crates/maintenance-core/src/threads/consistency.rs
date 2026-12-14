@@ -791,6 +791,11 @@ pub fn inspect_thread_provider_convergence_with_reader(
     inspect_validated_provider_target(dbs, target, cache)
 }
 /// Caller must validate the official alias against the effective configuration first.
+/// A validated alias (e.g. `openai_https`) only proves the config is official; thread
+/// convergence still compares against the original `openai` spelling, exactly like #19
+/// and the batch pre-review. Rows whose history names the alias are non-router history
+/// for the native gate (0x1008b799c) and are skipped, never mapped onto `openai`:
+/// nothing in a NativeOff resync converges them, so a Full gate must not demand it.
 pub fn inspect_validated_provider_target(
     dbs: &[PathBuf], target: &str, cache: &mut DiagnosticRolloutProviderCache,
 ) -> ThreadProviderConvergenceInspection {
@@ -809,22 +814,14 @@ pub fn inspect_validated_provider_target(
                 continue;
             }
         };
-        for mut row in rows {
-            if row.provider == target && target != "aimai1" { row.provider = "openai".into(); }
+        for row in rows {
             let observation = match row.rollout_path.as_ref() {
                 None => ProviderObservation::PathMissing,
                 Some(p) => match crate::threads::resolve_rollout(Path::new(p)) {
                     Ok(None) => ProviderObservation::FileMissing(p.into()),
                     Err(e) => ProviderObservation::Error(e.to_string()),
                     Ok(Some(_)) => match cache.read(Path::new(p)) {
-                        Ok(Some(mut a)) => {
-                            if target != "aimai1" {
-                                for p in [&mut a.first, &mut a.last, &mut a.native] {
-                                    if p.as_deref() == Some(target) { *p = Some("openai".into()); }
-                                }
-                            }
-                            ProviderObservation::Anchors(a)
-                        },
+                        Ok(Some(a)) => ProviderObservation::Anchors(a),
                         Ok(None) => ProviderObservation::Corrupt(format!(
                             "Invalid data: session_meta missing in {p}"
                         )),
@@ -986,6 +983,23 @@ mod official_alias_regression {
         let result = inspect_validated_provider_target(&[db], "openai_https", &mut DiagnosticRolloutProviderCache::default());
         assert_eq!(result.total, 1);
         assert_eq!(result.db_mismatch + result.rollout_mismatch, 0);
+        assert!(result.errors.is_empty());
+    }
+    #[test]
+    fn validated_alias_history_stays_outside_the_native_gate() {
+        // History naming the alias is non-router history (0x1008b799c): the row is skipped,
+        // not mapped onto `openai` and reported as a DB mismatch nobody converges.
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("state.sqlite");
+        let rollout = dir.path().join("rollout.jsonl");
+        std::fs::write(&rollout, b"{\"type\":\"session_meta\",\"payload\":{\"id\":\"test\",\"model_provider\":\"openai_https\"}}\n").unwrap();
+        let c = rusqlite::Connection::open(&db).unwrap();
+        c.execute_batch("CREATE TABLE threads(id TEXT, rollout_path TEXT, model_provider TEXT, source TEXT, archived INTEGER)").unwrap();
+        c.execute("INSERT INTO threads VALUES('test',?1,'aimami_relay','cli',0)", [rollout.to_str().unwrap()]).unwrap();
+        drop(c);
+        let result = inspect_validated_provider_target(&[db], "openai_https", &mut DiagnosticRolloutProviderCache::default());
+        assert_eq!(result.total, 1);
+        assert_eq!(result.db_mismatch + result.rollout_mismatch + result.missing_rollouts, 0);
         assert!(result.errors.is_empty());
     }
 }

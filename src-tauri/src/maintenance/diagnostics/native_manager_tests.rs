@@ -405,7 +405,9 @@ fn absent_stores_do_not_hide_native_virtual_auth_and_unlock_markers() {
         .iter()
         .find(|i| i.id == "router_postcondition")
         .unwrap();
-    assert_eq!(item.status, "error");
+    // 原版 C:1333-1570：路由关闭时目标态偏差报 warning，label 带偏差条数。
+    assert_eq!(item.status, "warning");
+    assert!(item.label.starts_with("路由目标态存在 "), "{}", item.label);
     assert!(item.detail.contains("takeover backup"));
     assert!(item.detail.contains("unlock auth"));
     assert!(!router_intent::path(&f.ctx).exists());
@@ -1483,4 +1485,186 @@ fn all_batch_rejects_new_auth_candidate_before_any_native_write() {
         .unwrap()
         .iter()
         .any(|op| matches!(op, Operation::QuitApp | Operation::OpenBundle(_))));
+}
+
+fn postcondition(f: &Fixture) -> DiagnosticItem {
+    report(&f.ctx)
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|i| i.id == "router_postcondition")
+        .unwrap()
+}
+#[test]
+fn router_postcondition_reports_pending_commit_from_either_journal() {
+    for gateway in [false, true] {
+        let f = Fixture::new("model='fixture'\n");
+        let root = if gateway {
+            f.ctx.app_root.join("gateway")
+        } else {
+            f.ctx.home.join("codexmate/relay")
+        };
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join(atelier_maintenance_core::transition_journal::FILE_NAME),
+            br#"{"schemaVersion":1,"target":"nativeOff","phase":"committing","startedAtMs":1,"updatedAtMs":1,"reason":null}"#,
+        )
+        .unwrap();
+        let item = postcondition(&f);
+        assert_eq!(item.status, "warning", "gateway={gateway}");
+        assert_eq!(item.label, "路由提交仍待确认");
+        assert_eq!(
+            item.detail,
+            "恢复标记已保留；请重试当前路由开关或修复目标态，重新验证并提交后才可自动启动 ChatGPT。"
+        );
+    }
+}
+#[test]
+fn router_postcondition_unreadable_journal_is_not_treated_as_settled() {
+    let f = Fixture::new("model='fixture'\n");
+    let root = f.ctx.home.join("codexmate/relay");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join(atelier_maintenance_core::transition_journal::FILE_NAME),
+        b"not json",
+    )
+    .unwrap();
+    let item = postcondition(&f);
+    assert_eq!(item.status, "warning");
+    assert_eq!(item.label, "路由提交状态无法确认");
+    assert!(!item.fixable);
+}
+#[test]
+fn router_postcondition_clean_native_off_uses_original_label() {
+    let f = Fixture::new("model='fixture'\n");
+    let item = postcondition(&f);
+    assert_eq!((item.status.as_str(), item.label.as_str()), ("ok", "NativeOff 目标态稳定"), "{}", item.detail);
+    assert_eq!(item.group, "runtime");
+}
+#[test]
+fn router_postcondition_leaves_config_deviation_to_config_stale() {
+    let mut f = Fixture::new("model='fixture'\n");
+    let _listener = f.gateway();
+    let r = report(&f.ctx).unwrap();
+    let stale = r.items.iter().find(|i| i.id == "config_stale").unwrap();
+    let item = r.items.iter().find(|i| i.id == "router_postcondition").unwrap();
+    assert_ne!(stale.status, "ok", "{}", stale.label);
+    if item.status == "ok" {
+        assert_eq!(item.label, "目标态非配置维度稳定（配置偏差由 config_stale 报告）");
+        return;
+    }
+    // 路由启用时偏差为 error；配置维度已交给 config_stale，不在这里重复。
+    let parts = item.detail.split('；').collect::<Vec<_>>();
+    assert_eq!(item.status, "error", "{}", item.detail);
+    assert_eq!(item.label, format!("路由目标态存在 {} 项偏差", parts.len()));
+    assert!(parts.iter().all(|p| !p.starts_with("Config: ")), "{}", item.detail);
+}
+#[test]
+fn all_mode_orphan_catalog_failure_fails_only_the_orphan_adoption() {
+    // fix_all @0x1003a9284 passes the possibly-absent prepared pool to the orphan fix;
+    // the all-items manager only warns「孤儿任务目录准备未完成」and keeps going.
+    let f = Fixture::new("# keep\nprofile = 'missing'\nmodel = 'fixture'\n");
+    let sessions = f.ctx.home.join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let rollout = sessions.join("one.jsonl");
+    let meta = serde_json::json!({"type":"session_meta","payload":{"id":"thread-1","model_provider":"aimami_relay_fixture","base_instructions":{"text":"Healthy synthetic fixture instructions."}}});
+    fs::write(&rollout, format!("{meta}\n")).unwrap();
+    let db = rusqlite::Connection::open(f.ctx.home.join("state_5.sqlite")).unwrap();
+    db.execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY,model_provider TEXT,model TEXT,rollout_path TEXT,archived INTEGER DEFAULT 0,source TEXT DEFAULT 'cli')").unwrap();
+    db.execute(
+        "INSERT INTO threads(id,model_provider,model,rollout_path) VALUES ('thread-1','aimami_relay_fixture','gpt-fixture',?1)",
+        [rollout.to_str().unwrap()],
+    )
+    .unwrap();
+    drop(db);
+    let r = report(&f.ctx).unwrap();
+    for id in ["db_orphan_providers", "config_profile_conflict"] {
+        assert!(r.items.iter().any(|i| i.id == id && i.fixable), "{id} not fixable");
+    }
+
+    // 测试传输层拒绝启动真实 Codex，目录准备必然失败；全部修复仍应生成预览。
+    let plan = preview(&f.ctx, "all").unwrap();
+    assert!(
+        plan.view.warnings.iter().any(|w| w.starts_with("孤儿任务目录准备未完成：") && w.contains("测试默认禁止")),
+        "{:?}",
+        plan.view.warnings
+    );
+    let result = f.apply(plan).unwrap();
+    assert!(result.fixed_ids.contains(&"config_profile_conflict".to_string()), "{result:?}");
+    assert!(result.failed_ids.contains(&"db_orphan_providers".to_string()), "{result:?}");
+    assert!(!result.fixed_ids.contains(&"db_orphan_providers".to_string()), "{result:?}");
+    assert!(result.details.iter().any(|d| d.starts_with("orphan thread adoption: ")), "{:?}", result.details);
+    assert!(result.details.iter().any(|d| d.starts_with("孤儿任务目录准备未完成：")), "{:?}", result.details);
+    assert!(!fs::read_to_string(f.ctx.config()).unwrap().contains("profile"));
+    // 后续普通阶段照常执行：provider 收敛把线程改回官方 openai，但孤儿收养没有改模型。
+    assert!(result.fixed_ids.contains(&"thread_provider_consistency".to_string()), "{result:?}");
+    let db = rusqlite::Connection::open(f.ctx.home.join("state_5.sqlite")).unwrap();
+    let (provider, model): (String, String) = db
+        .query_row("SELECT model_provider, model FROM threads WHERE id='thread-1'", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((provider.as_str(), model.as_str()), ("openai", "gpt-fixture"));
+}
+#[test]
+fn alias_history_orphan_does_not_fail_the_native_off_resync_gate() {
+    // 克隆实测第三轮：配置使用官方别名 openai_https，旧版工具孤儿线程的历史也写着
+    // openai_https。孤儿收养失败后，批次后继的 Full 复检曾把别名历史折算成 openai，
+    // 报出没有任何已批准步骤会收敛的 DB 偏差，整批作废且恢复也被拒绝。
+    let f = Fixture::new("model = 'gpt-5.5'\nmodel_provider = 'openai_https'\n\n[model_providers.openai_https]\nname = 'OpenAI'\nrequires_openai_auth = true\n\n[provider_router]\nmode = 'managed'\n");
+    let sessions = f.ctx.home.join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let rollout = sessions.join("one.jsonl");
+    let meta = serde_json::json!({"type":"session_meta","payload":{"id":"thread-1","model_provider":"openai_https","base_instructions":{"text":"Healthy synthetic fixture instructions."}}});
+    fs::write(&rollout, format!("{meta}\n")).unwrap();
+    let db = rusqlite::Connection::open(f.ctx.home.join("state_5.sqlite")).unwrap();
+    db.execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY,model_provider TEXT,model TEXT,rollout_path TEXT,archived INTEGER DEFAULT 0,source TEXT DEFAULT 'cli')").unwrap();
+    db.execute(
+        "INSERT INTO threads(id,model_provider,model,rollout_path) VALUES ('thread-1','aimami_relay','gpt-5.5',?1)",
+        [rollout.to_str().unwrap()],
+    )
+    .unwrap();
+    drop(db);
+    let r = report(&f.ctx).unwrap();
+    let status = |id: &str| r.items.iter().find(|i| i.id == id).map(|i| (i.status.clone(), i.fixable)).unwrap();
+    assert_eq!(status("db_orphan_providers"), ("error".into(), true));
+    assert_eq!(status("config_third_party"), ("error".into(), true));
+    // 原生门限只认 openai：别名历史在 #19 与路由目标态里都不算未收敛。
+    assert_eq!(status("thread_provider_consistency").0, "ok");
+    assert_eq!(status("router_postcondition").0, "ok");
+
+    let plan = preview(&f.ctx, "all").unwrap();
+    let result = f.apply(plan).unwrap();
+    assert!(result.failed_ids.contains(&"db_orphan_providers".to_string()), "{result:?}");
+    assert!(result.details.iter().any(|d| d.starts_with("orphan thread adoption: ")), "{:?}", result.details);
+    assert!(!result.details.iter().any(|d| d.contains("Full验证失败")), "{:?}", result.details);
+    // fix_config_third_party_text @10038a534 只删根级键、保留表头段，原版随后报复查仍异常。
+    assert!(result.failed_ids.contains(&"config_third_party".to_string()), "{result:?}");
+    assert!(result.details.iter().any(|d| d == "config_third_party: resync 后复查仍异常"), "{:?}", result.details);
+    let db = rusqlite::Connection::open(f.ctx.home.join("state_5.sqlite")).unwrap();
+    let provider: String = db
+        .query_row("SELECT model_provider FROM threads WHERE id='thread-1'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(provider, "aimami_relay", "孤儿收养失败时不得由其它步骤改写");
+}
+#[test]
+fn router_postcondition_counts_one_thread_deviation_once() {
+    // NativeOff 下 Atelier 契约与原生门限都会跑线程 provider 检查，同一偏差只计一次。
+    let f = Fixture::new("model='fixture'\n");
+    let sessions = f.ctx.home.join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let rollout = sessions.join("one.jsonl");
+    let meta = serde_json::json!({"type":"session_meta","payload":{"id":"thread-1","model_provider":"openai"}});
+    fs::write(&rollout, format!("{meta}\n")).unwrap();
+    let db = rusqlite::Connection::open(f.ctx.home.join("state_5.sqlite")).unwrap();
+    db.execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY,model_provider TEXT,model TEXT,rollout_path TEXT,archived INTEGER DEFAULT 0,source TEXT DEFAULT 'cli')").unwrap();
+    db.execute(
+        "INSERT INTO threads(id,model_provider,model,rollout_path) VALUES ('thread-1','aimami_relay','gpt-fixture',?1)",
+        [rollout.to_str().unwrap()],
+    )
+    .unwrap();
+    drop(db);
+    let item = postcondition(&f);
+    assert_eq!((item.status.as_str(), item.label.as_str()), ("warning", "路由目标态存在 1 项偏差"), "{}", item.detail);
+    assert_eq!(item.detail.matches("thread provider convergence").count(), 1, "{}", item.detail);
 }

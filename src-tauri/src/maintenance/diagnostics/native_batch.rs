@@ -44,6 +44,9 @@ pub(super) struct ReviewedBatch {
     global: Option<coordinator::PreparedGlobal>,
     successor: native_router::BoundBatchSuccessor,
     orphan: Option<native_orphans::Prepared>,
+    /// Why the orphan adoption could not be prepared. fix_all @0x1003a9284 hands
+    /// the possibly-absent prepared pool to the orphan fix, so only that item fails.
+    orphan_unprepared: Option<String>,
     threads: Vec<native_threads::PreparedAction>,
     ordinary: BTreeMap<String, repair::PreparedOrdinary>,
     view: DiagnosticRepairPlan,
@@ -96,6 +99,9 @@ impl ReviewedBatch {
     }
     pub fn official_catalog(&self) -> Option<&native_orphans::OfficialCatalog> {
         self.orphan.as_ref().map(|p| p.official_catalog())
+    }
+    pub fn orphan_unprepared(&self) -> Option<&str> {
+        self.orphan_unprepared.as_deref()
     }
     pub fn validate_initial(&self, ctx: &Context) -> Result<()> {
         if self.home != ctx.home || self.app_root != ctx.app_root {
@@ -260,14 +266,19 @@ fn prepare_reviewed(
     };
     let successor =
         native_router::prepare_batch_successor(ctx, route_seed.token(), global.as_ref())?;
-    let orphan = if ids.iter().any(|id| native_orphans::handles(id)) {
-        Some(if let Some(catalog) = official {
-            native_orphans::prepare_with_catalog(ctx, catalog)?
-        } else {
-            native_orphans::prepare(ctx)?
-        })
+    // Manager @0x100683244 only warns when the all-items catalog preparation fails
+    // (「孤儿任务目录准备未完成」); the batch still runs and the orphan fix fails alone.
+    let (orphan, orphan_unprepared) = if ids.iter().any(|id| native_orphans::handles(id)) {
+        let prepared = match official {
+            Some(catalog) => native_orphans::prepare_with_catalog(ctx, catalog),
+            None => native_orphans::prepare(ctx),
+        };
+        match prepared {
+            Ok(plan) => (Some(plan), None),
+            Err(e) => (None, Some(e)),
+        }
     } else {
-        None
+        (None, None)
     };
     let threads = native_threads::prepare_sequence(ctx, &ids, &backup.join("threads"))?;
     let mut ordinary = BTreeMap::new();
@@ -318,8 +329,12 @@ fn prepare_reviewed(
     for ticket in ordinary.values() {
         changes.extend(ticket.ticket().view.changes.clone());
     }
+    let mut warnings = vec!["所有原始源在首写前整体校验；普通失败保留已确认进展并继续后续项目，无法证明的部分效果阻止后继写入。".to_string()];
+    if let Some(e) = &orphan_unprepared {
+        warnings.push(format!("孤儿任务目录准备未完成：{e}"));
+    }
     let view=DiagnosticRepairPlan {ticket,title:"预览原生全部维护批次".into(),item_ids:ids.clone(),changes,
-        warnings:vec!["所有原始源在首写前整体校验；普通失败保留已确认进展并继续后续项目，无法证明的部分效果阻止后继写入。".into()],
+        warnings,
         requires_desktop_closed:!super::quiet_window::can_run_with_desktop(&ids)};
     let plan = ReviewedBatch {
         identity: Arc::new(()),
@@ -333,6 +348,7 @@ fn prepare_reviewed(
         global,
         successor,
         orphan,
+        orphan_unprepared,
         threads,
         ordinary,
         view,
@@ -511,7 +527,11 @@ impl<R: Runner> Host<'_, R> {
             });
         }
         if item == BatchItem::OrphanProviders {
-            let plan = self.plan.orphan.as_ref().ok_or("孤儿项目没有原始审批")?;
+            let plan = match (&self.plan.orphan, &self.plan.orphan_unprepared) {
+                (Some(plan), _) => plan,
+                (None, Some(reason)) => return Err(reason.clone()),
+                (None, None) => return Err("孤儿项目没有原始审批".into()),
+            };
             let outcome = native_orphans::apply_verified(
                 self.ctx,
                 plan,

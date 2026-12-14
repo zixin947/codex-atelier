@@ -26,15 +26,16 @@ pub fn quiet_window(id: &str) -> QuietWindow {
         | "takeover_backup_orphan"
         | "config_global_validity"
         | "config_profile_conflict"
-        | "thread_history_integrity" // Atelier backup-proven recovery requires the same quiet window.
+        // Atelier 适配：原版 @0x10037d594 对它返回 2（未知，原版不修历史）；Atelier 的
+        // 备份佐证历史恢复会改写 rollout，同样必须先停 Desktop。
+        | "thread_history_integrity"
         | "thread_missing_rollouts"
         | "legacy_migrated_threads"
         | "thread_response_item_ids"
         | "router_unlock_auth_residue"
         | "thread_poisoned_instructions"
         | "thread_model_catalog_consistency"
-        // 以下三项不在原版显式分支表内；原版走 default(2)=Unknown，同样要求静默窗口。
-        // 显式列出以便审计，行为与原版一致。
+        // 以下三项在原版里同样显式返回 1（2026-12-13 原样执行 @0x10037d594 实测）。
         | "rollout_orphan_providers"
         | "project_state_integrity"
         | "thread_provider_consistency" => QuietWindow::Required,
@@ -175,5 +176,40 @@ mod tests {
     fn unknown_or_observation_id_is_rejected() {
         assert!(repair_gates("thread_history_integrity", &[]).unwrap().use_quiet_transition);
         assert!(repair_gates("unknown", &[]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod quiet_window_parity {
+    use super::{quiet_window, QuietWindow};
+    /// 2026-12-13：把 AiMaMi.arm64 中 `fix_requires_quiet_window` @0x10037d594 的机器码
+    /// 连同跳转表原样载入、逐个 id 实际执行得到的返回值（0 不需要 / 1 需要 / 2 未知）。
+    const ORIGINAL: &[(&str, u8)] = &[
+        ("config_access", 2), ("config_replace_readiness", 2), ("config_toml_syntax", 1),
+        ("config_third_party", 1), ("config_profile_conflict", 1), ("config_global_validity", 1),
+        ("config_stale", 1), ("router_http_contract", 1), ("router_recovery_record", 2),
+        ("router_postcondition", 1), ("takeover_backup_orphan", 1), ("router_unlock_auth_residue", 1),
+        ("proxy_running", 2), ("catalog_path_validity", 1), ("catalog_integrity", 1),
+        ("official_catalog_freshness", 2), ("auth_integrity", 1), ("auth_token_expiry", 2),
+        ("codex_process_state", 2), ("db_orphan_providers", 1), ("rollout_orphan_providers", 1),
+        ("thread_missing_rollouts", 1), ("thread_provider_consistency", 1),
+        ("thread_poisoned_instructions", 1), ("thread_response_item_ids", 1),
+        ("thread_model_catalog_consistency", 1), ("thread_history_integrity", 2),
+        ("native_off_invalid_openai_thread_models", 2), ("legacy_migrated_threads", 1),
+        ("residual_manifest", 0), ("residual_cache", 0), ("codex_home_writable", 2),
+        ("project_state_integrity", 1), ("state_db_relocation", 1), ("api_key_integrity", 2),
+        ("all", 2),
+    ];
+    #[test]
+    fn matches_the_executed_original_except_documented_history_recovery() {
+        for &(id, original) in ORIGINAL {
+            let expected = match (id, original) {
+                ("thread_history_integrity", _) => QuietWindow::Required,
+                (_, 0) => QuietWindow::NotRequired,
+                (_, 1) => QuietWindow::Required,
+                _ => QuietWindow::Unknown,
+            };
+            assert_eq!(quiet_window(id), expected, "{id}");
+        }
     }
 }

@@ -227,9 +227,13 @@ fn verify_observed_off(
         relay_root: ctx.home.join("codexmate/relay"),
         ..paths.clone()
     };
-    report
-        .issues
-        .extend(verification::verify_native_off_with_depth(&native_paths, depth).issues);
+    // Both contracts run the native thread-provider gate under NativeOff; one
+    // deviation must be counted once in「路由目标态存在 N 项偏差」.
+    for issue in verification::verify_native_off_with_depth(&native_paths, depth).issues {
+        if !report.issues.contains(&issue) {
+            report.issues.push(issue);
+        }
+    }
     report
 }
 fn manager_report(report: DiagnosticReport) -> core::DiagnosticReport {
@@ -369,6 +373,90 @@ fn official_diagnostic(
 pub(super) fn report(ctx: &Context) -> Result<DiagnosticReport> {
     super::snapshot::with_report_observation(ctx, || augment_report(ctx, inspect::run(ctx)?, snapshot(ctx)))
 }
+/// `run_diagnostics_with_mode` C:1333-1570。原版先问转换记录是否「提交待确认」，
+/// 再做完整不变量校验，并与 config_stale 联动：配置偏差已由 config_stale 报告时，
+/// 这里只看非配置维度。偏差在路由启用时为 error、关闭时为 warning。
+/// Atelier 适配（2026-12-13 用户按建议裁定）：
+/// - A3：原生 `codexmate/relay` 与 Atelier `gateway` 两份转换记录任一待确认即报；
+/// - B2：转换记录读不到时报 warning「路由提交状态无法确认」（原版忽略错误继续判定）；
+/// - C1：不变量用 Atelier `verify`，`InvariantDim::Config` 即配置维度；
+/// - fixable 还要求修复计划可建（有真实路由来源）。
+fn router_postcondition(
+    ctx: &Context,
+    report: &DiagnosticReport,
+    snap: std::result::Result<&Snapshot, &String>,
+) -> DiagnosticItem {
+    let item = |status: &str, label: String, detail: String, fixable: bool| DiagnosticItem {
+        id: "router_postcondition".into(),
+        // 原版前端分组表未具名，回退 runtime。
+        group: "runtime".into(),
+        status: status.into(),
+        label,
+        detail,
+        fixable,
+    };
+    let repairable = snap.is_ok_and(|s| s.router.is_some());
+    let mut unreadable = vec![];
+    for root in [ctx.home.join("codexmate/relay"), ctx.app_root.join("gateway")] {
+        let store = JournalStore::new(&root);
+        match store.commit_pending() {
+            Ok(true) => {
+                return item(
+                    "warning",
+                    "路由提交仍待确认".into(),
+                    "恢复标记已保留；请重试当前路由开关或修复目标态，重新验证并提交后才可自动启动 ChatGPT。".into(),
+                    repairable,
+                )
+            }
+            Ok(false) => (),
+            Err(e) => unreadable.push(format!("{}：{e}", store.path().display())),
+        }
+    }
+    if !unreadable.is_empty() {
+        return item(
+            "warning",
+            "路由提交状态无法确认".into(),
+            unreadable.join("；"),
+            false,
+        );
+    }
+    let s = match snap {
+        Ok(s) => s,
+        Err(e) => return item("error", "路由完整目标状态".into(), e.clone(), false),
+    };
+    let router_on = s.target() == TransitionTarget::RouterOn;
+    let mut issues = verify(ctx, s, &paths(ctx, s), s.target(), Depth::Full).issues;
+    let config_stale_ok = report
+        .items
+        .iter()
+        .find(|i| i.id == "config_stale")
+        .is_none_or(|i| i.status == "ok");
+    if issues.is_empty() && config_stale_ok {
+        let label = if router_on { "RouterOn 目标态稳定" } else { "NativeOff 目标态稳定" };
+        return item("ok", label.into(), String::new(), false);
+    }
+    if !config_stale_ok {
+        issues.retain(|i| i.dim != InvariantDim::Config);
+        if issues.is_empty() {
+            return item(
+                "ok",
+                "目标态非配置维度稳定（配置偏差由 config_stale 报告）".into(),
+                String::new(),
+                false,
+            );
+        }
+    }
+    item(
+        if router_on { "error" } else { "warning" },
+        format!("路由目标态存在 {} 项偏差", issues.len()),
+        issues
+            .iter()
+            .map(|i| format!("{:?}: {}", i.dim, i.message))
+            .collect::<Vec<_>>()
+            .join("；"),
+        repairable,
+    )
+}
 fn augment_report(
     ctx: &Context,
     mut report: DiagnosticReport,
@@ -382,41 +470,7 @@ fn augment_report(
     if let Some(item) = report.items.iter_mut().find(|i| i.id == official.id) {
         *item = official;
     }
-    let item = match snap {
-        Ok(s) => {
-            let result = verify(ctx, &s, &paths(ctx, &s), s.target(), Depth::Full);
-            DiagnosticItem {
-                id: "router_postcondition".into(),
-                group: "config".into(),
-                label: "路由完整目标状态".into(),
-                status: if result.issues.is_empty() {
-                    "ok"
-                } else {
-                    "error"
-                }
-                .into(),
-                detail: if result.issues.is_empty() {
-                    "实际配置与目标状态检查通过；未验证上游生成。".into()
-                } else {
-                    result
-                        .issues
-                        .iter()
-                        .map(|i| format!("{:?}: {}", i.dim, i.message))
-                        .collect::<Vec<_>>()
-                        .join("；")
-                },
-                fixable: !result.issues.is_empty() && s.router.is_some(),
-            }
-        }
-        Err(e) => DiagnosticItem {
-            id: "router_postcondition".into(),
-            group: "config".into(),
-            label: "路由完整目标状态".into(),
-            status: "error".into(),
-            detail: e,
-            fixable: false,
-        },
-    };
+    let item = router_postcondition(ctx, &report, snap.as_ref());
     if let Some(existing) = report.items.iter_mut().find(|i| i.id == item.id) {
         *existing = item;
     } else {
@@ -1353,7 +1407,10 @@ impl<R: Runner + Send + Sync + 'static> HostRepairOperations<Host<'_, R>> for Op
                     .and_then(repair::Ticket::orphan_catalog)
             })
             .cloned()
-            .ok_or_else(|| Error("孤儿 Provider 修复缺少已审核的官方模型目录".into()))
+            .ok_or_else(|| {
+                let reason = self.reviewed.batch.as_ref().and_then(|b| b.orphan_unprepared());
+                Error(reason.unwrap_or("孤儿 Provider 修复缺少已审核的官方模型目录").into())
+            })
     }
     fn ensure_router_on_ready(&self, state: &Snapshot) -> HostResult<()> {
         let ctx = report_context(self.reviewed)?;
