@@ -56,6 +56,14 @@ fn fingerprint(path: &Path) -> Result<Option<Fingerprint>> {
     if !m.is_file() || m.file_type().is_symlink() {
         return Err("线程维护依赖不是普通文件，已保留".into());
     }
+    let key = repair::stat_key(&m);
+    if let Some((len, sha256)) = repair::reused_hash(path, &key) {
+        return Ok(Some(Fingerprint {
+            len,
+            sha256,
+            modified: m.modified().ok(),
+        }));
+    }
     let mut f = fs::File::open(path).map_err(|_| "线程维护依赖无法读取")?;
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 65536];
@@ -72,11 +80,15 @@ fn fingerprint(path: &Path) -> Result<Option<Fingerprint>> {
     if len != m.len() || m.len() != after.len() || m.modified().ok() != after.modified().ok() {
         return Err("线程维护依赖读取期间变化，请重新预览".into());
     }
-    Ok(Some(Fingerprint {
+    let f = Fingerprint {
         len,
         sha256: format!("{:x}", hash.finalize()),
         modified: m.modified().ok(),
-    }))
+    };
+    if repair::stat_key(&after) == key {
+        repair::remember_hash(path, key, f.len, &f.sha256);
+    }
+    Ok(Some(f))
 }
 #[derive(Clone, Default)]
 struct Scope {

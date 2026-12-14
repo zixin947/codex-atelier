@@ -1337,3 +1337,24 @@ fn confirmation_window_is_checked_at_entry_not_by_later_batch_stages() {
     assert_eq!(staged.fixed_ids, vec!["residual_manifest"], "{staged:?}");
     assert!(!manifest.exists());
 }
+
+#[test]
+fn ordinary_stamp_reuse_still_sees_a_same_size_rewrite_with_restored_mtime() {
+    let f = Fixture::new();
+    fs::create_dir_all(&f.base).unwrap();
+    let path = f.base.join("history.jsonl");
+    fs::write(&path, b"alpha").unwrap();
+    let first = repair::ordinary_stamp(&path).unwrap().unwrap();
+    assert_eq!(repair::ordinary_stamp(&path).unwrap().unwrap(), first);
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, b"alphA").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    let second = repair::ordinary_stamp(&path).unwrap().unwrap();
+    assert_eq!((second.0, second.2), (first.0, first.2));
+    assert_ne!(second.1, first.1);
+}

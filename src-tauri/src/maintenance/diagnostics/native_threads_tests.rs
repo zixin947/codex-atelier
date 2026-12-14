@@ -1179,3 +1179,29 @@ fn final_session_receipt_includes_unchanged_original_database_and_rejects_late_c
     assert!(session.verified_effects(&f.ctx).is_err());
     assert!(final_receipt.validate_current(&f.ctx).is_err());
 }
+
+#[test]
+fn reused_hashes_still_see_a_same_size_rewrite_with_restored_mtime() {
+    let f = Fixture::new(false);
+    let history = orphan_history(&f, false);
+    let plans =
+        adapter::prepare_sequence(&f.ctx, &["thread_response_item_ids".into()], &f.backup())
+            .unwrap();
+    adapter::validate_sequence(&f.ctx, &plans).unwrap();
+    let modified = fs::metadata(&history).unwrap().modified().unwrap();
+    let mut bytes = fs::read(&history).unwrap();
+    let i = bytes.windows(7).position(|w| w == b"fixture").unwrap();
+    bytes[i] = b'F';
+    fs::write(&history, &bytes).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&history)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    assert_eq!(fs::metadata(&history).unwrap().modified().unwrap(), modified);
+    assert_eq!(
+        adapter::validate_sequence(&f.ctx, &plans).unwrap_err(),
+        "线程数据库、WAL或历史依赖已被外部更新，请重新预览"
+    );
+}

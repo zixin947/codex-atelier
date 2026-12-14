@@ -1390,6 +1390,26 @@ pub(super) fn prepare_ordinary(ctx: &Context, id: &str) -> Result<PreparedOrdina
     prepared.validate_initial(ctx)?;
     Ok(prepared)
 }
+/// Inode, size, mtime and ctime: any write to a file changes at least one of them.
+pub(super) type StatKey = (u64, u64, u64, i64, i64, i64, i64);
+pub(super) fn stat_key(m: &std::fs::Metadata) -> StatKey {
+    use std::os::unix::fs::MetadataExt;
+    (m.dev(), m.ino(), m.size(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec())
+}
+/// Preview, validation and apply stamp the same rollouts many times; an unchanged file
+/// keeps its length and SHA-256 instead of being read again.
+static HASHED: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (StatKey, u64, String)>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+pub(super) fn reused_hash(path: &Path, key: &StatKey) -> Option<(u64, String)> {
+    let cache = HASHED.lock().ok()?;
+    let (k, len, sha256) = cache.get(path)?;
+    (k == key).then(|| (*len, sha256.clone()))
+}
+pub(super) fn remember_hash(path: &Path, key: StatKey, len: u64, sha256: &str) {
+    if let Ok(mut cache) = HASHED.lock() {
+        cache.insert(path.to_path_buf(), (key, len, sha256.to_owned()));
+    }
+}
 pub(super) fn ordinary_stamp(path: &Path) -> Result<Option<super::native_orphans::EffectStamp>> {
     use std::io::Read;
     let metadata = match std::fs::symlink_metadata(path) {
@@ -1399,6 +1419,10 @@ pub(super) fn ordinary_stamp(path: &Path) -> Result<Option<super::native_orphans
     };
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Err("普通维护目标不是普通文件".into());
+    }
+    let key = stat_key(&metadata);
+    if let Some((length, sha256)) = reused_hash(path, &key) {
+        return Ok(Some((length, sha256, metadata.modified().ok())));
     }
     let mut file = std::fs::File::open(path).map_err(err)?;
     let mut hash = Sha256::new();
@@ -1419,11 +1443,11 @@ pub(super) fn ordinary_stamp(path: &Path) -> Result<Option<super::native_orphans
     {
         return Err("普通维护目标读取期间变化".into());
     }
-    Ok(Some((
-        length,
-        format!("{:x}", hash.finalize()),
-        metadata.modified().ok(),
-    )))
+    let sha256 = format!("{:x}", hash.finalize());
+    if stat_key(&after) == key {
+        remember_hash(path, key, length, &sha256);
+    }
+    Ok(Some((length, sha256, metadata.modified().ok())))
 }
 #[derive(Clone)]
 pub(super) struct ApprovedOrdinaryEffects {
