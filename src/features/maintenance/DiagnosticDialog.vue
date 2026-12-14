@@ -140,8 +140,10 @@ async function fixAll() {
     if (!alive || token !== generation) return
     const applied = await maintenanceService.applyRepair(plan.ticket)
     if (!alive || token !== generation) return
+    if (report.value && applied.report.checkedAt < report.value.checkedAt) return
     showLog(applied)
-    await refresh(token)
+    report.value = applied.report
+    emit('completed', applied.report)
   } catch (e) {
     if (alive && token === generation) error.value = message(e)
   } finally {

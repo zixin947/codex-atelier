@@ -96,3 +96,15 @@ fn restart_starts_a_stopped_app_without_quitting() {
     restart(&app(), &f).unwrap();
     assert_eq!(*f.calls.borrow(), vec!["launch"]);
 }
+
+#[test]
+fn repair_restore_does_not_activate_a_desktop_that_refused_to_quit() {
+    let mut f = Fake::new(true);
+    f.never_exits = true;
+    assert!(shutdown(&app(), &f).is_err());
+    restore_after_repair(&app(), &f).unwrap();
+    assert_eq!(*f.calls.borrow(), vec!["quit"]);
+    *f.running.borrow_mut() = false;
+    restore_after_repair(&app(), &f).unwrap();
+    assert_eq!(*f.calls.borrow(), vec!["quit", "launch"]);
+}

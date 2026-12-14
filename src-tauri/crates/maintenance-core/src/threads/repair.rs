@@ -473,6 +473,34 @@ fn logical_file(path: &Path) -> Result<(PathBuf, Vec<u8>, Vec<u8>)> {
     };
     Ok((physical, original, logical))
 }
+/// Reopen original bytes for actual patches. Only the three selected records need
+/// deserializing when the ticket already indexed this exact physical history.
+fn patch_records(path: &Path, original: &[u8], logical: &[u8]) -> Vec<Record> {
+    let Some(starts) = super::observation::repair_record_starts(path, original) else {
+        return records(logical);
+    };
+    let mut selected = Vec::new();
+    for start in starts.into_iter().flatten() {
+        if selected.last().is_some_and(|r: &Record| r.start == start) {
+            continue;
+        }
+        let Some(tail) = logical.get(start..) else {
+            return records(logical);
+        };
+        let line = tail
+            .split_inclusive(|b| *b == b'\n')
+            .next()
+            .unwrap_or_default();
+        let Some(mut record) = records(line).pop() else {
+            return records(logical);
+        };
+        record.start += start;
+        record.content_end += start;
+        record.end += start;
+        selected.push(record);
+    }
+    selected
+}
 fn rewrite_records(logical: &[u8], changes: &BTreeMap<usize, Vec<u8>>, rows: &[Record]) -> Vec<u8> {
     let mut out = vec![];
     let mut copied = 0;
@@ -574,8 +602,35 @@ pub fn plan_provider_convergence(
                 continue;
             }
             catalog_eligible.insert(row.id.clone());
+            if row.provider != target.id() {
+                plan.db_changes.push(ThreadDbChange {
+                    db: db.clone(),
+                    id: row.id.clone(),
+                    expected_provider: row.provider,
+                    expected_model: row.model,
+                    expected_rollout: row.rollout_path.clone(),
+                    replacement: target.id().into(),
+                });
+            }
+            // A no-op still requires the identity checks from selected_records,
+            // including ownership of the settings after the last matching meta.
+            if [&anchors.first, &anchors.last, &anchors.native]
+                .iter()
+                .all(|v| v.as_deref().is_none_or(|p| p == target.id()))
+                && super::observation::prepared(Path::new(path)).is_some_and(|o| {
+                    o.settings_match
+                        && o.anchors.as_ref().ok().and_then(Option::as_ref) == Some(&anchors)
+                        && o.first_meta
+                            .as_ref()
+                            .and_then(|m| m.pointer("/payload/id"))
+                            .and_then(Value::as_str)
+                            == Some(row.id.as_str())
+                })
+            {
+                continue;
+            }
             let (physical, original, logical) = logical_file(Path::new(path))?;
-            let parsed = records(&logical);
+            let parsed = patch_records(&physical, &original, &logical);
             let (first, last, settings) = selected_records(&parsed, &row.id)?;
             let mut changes = BTreeMap::new();
             for index in [first, last] {
@@ -624,16 +679,6 @@ pub fn plan_provider_convergence(
                         databases: vec![db.clone()],
                     },
                 )?;
-            }
-            if row.provider != target.id() {
-                plan.db_changes.push(ThreadDbChange {
-                    db: db.clone(),
-                    id: row.id,
-                    expected_provider: row.provider,
-                    expected_model: row.model,
-                    expected_rollout: row.rollout_path,
-                    replacement: target.id().into(),
-                });
             }
         }
         // Codex desktop keeps its own thread catalog; leaving stale provider ids here
@@ -806,7 +851,7 @@ pub fn plan_model_catalog_convergence_with_journal_directory(
                         continue;
                     }
                     let (physical, original, logical) = logical_file(Path::new(path))?;
-                    let parsed = records(&logical);
+                    let parsed = patch_records(&physical, &original, &logical);
                     let (_, last, _) = match selected_records(&parsed, &row.id) {
                         Ok(s) => s,
                         Err(e) => {
@@ -1403,7 +1448,7 @@ pub fn rewrite_response_item_record(
 }
 /// The native diagnostic parses only raw candidate records; unrelated malformed JSON is preserved.
 pub fn count_invalid_response_item_ids(path: &Path) -> Result<usize> {
-    if let Some(observed) = super::observation::read(path) {
+    if let Some(observed) = super::observation::read_for_repair(path) {
         let observed = observed.map_err(RepairError)?;
         observed.require_complete().map_err(RepairError)?;
         return observed.response_ids.clone().map_err(RepairError);
@@ -1460,7 +1505,7 @@ fn response_file_plan(
     thread_id: &str,
     db: &Path,
 ) -> Result<Option<ResponseIdFileChange>> {
-    if let Some(observed) = super::observation::read(path) {
+    if let Some(observed) = super::observation::read_for_repair(path) {
         let observed = observed.map_err(RepairError)?;
         observed.require_complete().map_err(RepairError)?;
         if observed.response_ids.clone().map_err(RepairError)? == 0 {
@@ -1472,7 +1517,7 @@ fn response_file_plan(
         return Ok(None);
     }
     // @0x1008afc44: the global offset constraint comes from the FIRST session_meta only.
-    let has_positions = records(&logical)
+    let has_positions = patch_records(&physical, &original, &logical)
         .iter()
         .find(|r| meta(&r.value))
         .is_some_and(|r| record_has_positions(&r.value));
@@ -1697,7 +1742,7 @@ pub fn plan_legacy_provider_cleanup(
                 continue;
             }
             let (physical, original, logical) = logical_file(Path::new(path))?;
-            let parsed = records(&logical);
+            let parsed = patch_records(&physical, &original, &logical);
             let Some(first) = parsed.iter().position(|r| meta(&r.value)) else {
                 continue;
             };
@@ -1927,7 +1972,7 @@ fn reference_in_ordered_paths(paths: &[PathBuf]) -> Option<InstructionReference>
         let Ok(Some(physical)) = threads::resolve_rollout(path) else {
             continue;
         };
-        if let Some(observed) = super::observation::read(path) {
+        if let Some(observed) = super::observation::read_for_repair(path) {
             if let Ok(observed) = observed {
                 if let Some((line, text)) = &observed.reference {
                     return Some(InstructionReference {
@@ -2044,6 +2089,9 @@ pub struct PoisonedInstructionRepairPlan {
     pub rollouts: Vec<InstructionRolloutChange>,
     pub snapshots: Vec<InstructionSnapshotChange>,
     pub warnings: Vec<String>,
+    /// A confirmed missing path is a versioned input. A partial read is not.
+    #[serde(skip)]
+    pub inputs_complete: bool,
     pub scanned: usize,
     pub relay_directory: PathBuf,
     pub databases: Vec<PathBuf>,
@@ -2067,6 +2115,13 @@ fn poisoned_snapshot_paths(relay_directory: &Path, warnings: &mut Vec<String>) -
         Err(e) => warnings.push(format!("read migration snapshot history failed: {e}")),
     }
     paths
+}
+/// Include unmodified and absent migration snapshots when validating a cached
+/// instruction plan. Directory iteration order determines the native output.
+pub fn instruction_snapshot_inputs(relay: &Path) -> Option<Vec<PathBuf>> {
+    let mut warnings = vec![];
+    let paths = poisoned_snapshot_paths(relay, &mut warnings);
+    warnings.is_empty().then_some(paths)
 }
 fn plan_instruction_snapshot(
     path: &Path,
@@ -2134,6 +2189,7 @@ pub fn plan_poisoned_instruction_repair_with_base(
         rollouts: vec![],
         snapshots: vec![],
         warnings: vec![],
+        inputs_complete: true,
         scanned: 0,
         relay_directory: relay_directory.into(),
         databases: dbs.to_vec(),
@@ -2172,7 +2228,7 @@ pub fn plan_poisoned_instruction_repair_with_base(
             continue;
         }
         plan.scanned += 1;
-        if let Some(observed) = super::observation::read(Path::new(&path)) {
+        if let Some(observed) = super::observation::read_for_repair(Path::new(&path)) {
             match observed {
                 Ok(observed)
                     if observed.complete
@@ -2182,10 +2238,12 @@ pub fn plan_poisoned_instruction_repair_with_base(
                     continue
                 }
                 Err(error) => {
+                    plan.inputs_complete = false;
                     plan.warnings.push(format!("{}: {error}", row.id));
                     continue;
                 }
                 Ok(observed) if !observed.complete => {
+                    plan.inputs_complete = false;
                     plan.warnings
                         .push(format!("{}: history observation incomplete", row.id));
                     continue;
@@ -2196,7 +2254,7 @@ pub fn plan_poisoned_instruction_repair_with_base(
         let mut issue_observed = false;
         let attempt = (|| -> Result<Option<InstructionRolloutChange>> {
             let (physical, original, logical) = logical_file(Path::new(&path))?;
-            let parsed = records(&logical);
+            let parsed = patch_records(&physical, &original, &logical);
             let Some((index, first)) = parsed.iter().enumerate().find(|(_, r)| meta(&r.value))
             else {
                 return Err(RepairError("Invalid data: session_meta missing".into()));
@@ -2228,6 +2286,8 @@ pub fn plan_poisoned_instruction_repair_with_base(
             Ok(Some(change)) => plan.rollouts.push(change),
             Ok(None) => (),
             Err(e) => {
+                plan.inputs_complete &=
+                    matches!(threads::resolve_rollout(Path::new(&path)), Ok(None));
                 if issue_observed {
                     plan.unwritable_issues += 1;
                 }
@@ -2238,6 +2298,7 @@ pub fn plan_poisoned_instruction_repair_with_base(
             }
         }
     }
+    let previous_warnings = plan.warnings.len();
     for path in poisoned_snapshot_paths(relay_directory, &mut plan.warnings) {
         match plan_instruction_snapshot(&path, &instructions) {
             Ok(Some(change)) => plan.snapshots.push(change),
@@ -2247,6 +2308,7 @@ pub fn plan_poisoned_instruction_repair_with_base(
                 .push(format!("{}: snapshot preserved: {e}", path.display())),
         }
     }
+    plan.inputs_complete &= previous_warnings == plan.warnings.len();
     Ok(plan)
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

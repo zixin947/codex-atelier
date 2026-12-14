@@ -11,6 +11,12 @@ impl Runner for FakeRunner {
     fn output(&self, op: &Operation) -> io::Result<CommandOutput> {
         self.calls.lock().unwrap().push(op.clone());
         let output = match op {
+            Operation::ProcessTree => "711 1 /usr/local/bin/codex".into(),
+            Operation::DbHolders(paths)
+                if self.writer && paths.contains(&self.root.join("codex/state_5.sqlite")) =>
+            {
+                "711".into()
+            }
             Operation::Processes if self.writer => {
                 "711 /usr/local/bin/codex --home synthetic".to_owned()
             }
@@ -39,7 +45,8 @@ impl Runner for FakeRunner {
         panic!("batch cannot signal")
     }
     fn exists(&self, path: &Path) -> bool {
-        path.starts_with(&self.root) && path.exists()
+        (self.writer && path == self.root.join("codex/state_5.sqlite"))
+            || (path.starts_with(&self.root) && path.exists())
     }
     fn is_file(&self, path: &Path) -> bool {
         path.starts_with(&self.root) && path.is_file()
@@ -229,6 +236,10 @@ fn production_native_batch_uses_real_runner_observation_and_never_stops_client()
     let guard = repair::acquire(&f.ctx).unwrap();
     let failure = apply_under_manager(&f.ctx, &plan, &guard, &f.runner, &f.process).unwrap_err();
     assert_eq!(failure.stage, batch_repair::Stage::QuietWindow);
+    assert!(failure
+        .error
+        .to_string()
+        .contains("PID 711 /usr/local/bin/codex"));
     assert!(!f.ctx.home.join("auth.json").exists());
     assert!(!plan.backup.exists());
 }
@@ -242,7 +253,11 @@ fn production_native_batch_ordinary_residuals_are_real_separate_ordered_actions(
         serde_json::to_vec(&json!({"fixture":"manifest"})).unwrap(),
     )
     .unwrap();
-    fs::write(relay.join("relay-state-cache.json"), br#"{"entries":[{"model":"aimami_relay_deleted"}]}"#).unwrap();
+    fs::write(
+        relay.join("relay-state-cache.json"),
+        br#"{"entries":[{"model":"aimami_relay_deleted"}]}"#,
+    )
+    .unwrap();
     let plan = prepare(&f.ctx).unwrap();
     let outcome = f.apply(&plan);
     let stages = outcome

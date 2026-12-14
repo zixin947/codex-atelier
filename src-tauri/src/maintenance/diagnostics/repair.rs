@@ -141,7 +141,14 @@ fn preview_internal(
     item_id: &str,
     official: Option<&super::native_orphans::OfficialCatalog>,
 ) -> Result<Ticket> {
-    let report = inspect::run(ctx)?;
+    preview_from_report(ctx, item_id, official, &inspect::run(ctx)?)
+}
+fn preview_from_report(
+    ctx: &Context,
+    item_id: &str,
+    official: Option<&super::native_orphans::OfficialCatalog>,
+    report: &DiagnosticReport,
+) -> Result<Ticket> {
     let selected = report
         .items
         .iter()
@@ -430,6 +437,7 @@ pub(super) struct MutationGuard {
 }
 impl MutationGuard {
     pub(super) fn validate(&self, ctx: &Context) -> Result<()> {
+        atelier_maintenance_core::process::check_repair_fence().map_err(err)?;
         if self.home != ctx.home
             || self.app_root != ctx.app_root
             || self.canonical_home != std::fs::canonicalize(&ctx.home).ok()
@@ -545,13 +553,15 @@ fn validate_apply_state(
     }
     Ok(())
 }
-fn has_codex_writer(processes: &[u8]) -> bool {
-    processes.split(|b| *b == b'\n').filter_map(|l| std::str::from_utf8(l).ok()).any(|l| Path::new(l.trim()).file_name().is_some_and(|n| n == "codex"))
-}
 #[test]
 fn standalone_writer_is_not_cleared_when_desktop_has_exited() {
-    assert!(has_codex_writer(b"/usr/bin/login\n/opt/homebrew/bin/codex\n"));
-    assert!(!has_codex_writer(b"/usr/bin/login\n/Applications/Codex Atelier.app/Contents/MacOS/codex-atelier\n"));
+    use atelier_maintenance_core::process::{ProcessEntry, RepairStopPreview};
+    let held = RepairStopPreview {
+        targets: vec![],
+        external_holders: vec![ProcessEntry { pid: 42, command:"/opt/homebrew/bin/codex".into() }],
+    };
+    assert!(held.checked_targets().unwrap_err().to_string().contains("PID 42 /opt/homebrew/bin/codex"));
+    assert!(RepairStopPreview::default().checked_targets().unwrap().is_empty());
 }
 pub(super) fn apply(ctx: &Context, t: Ticket) -> Result<DiagnosticFixResult> {
     // 先做不涉及 Desktop 的校验（票据过期、目录、转换态）。
@@ -564,14 +574,11 @@ pub(super) fn apply(ctx: &Context, t: Ticket) -> Result<DiagnosticFixResult> {
     let mut quiet = ctx.clone();
     #[cfg(not(test))]
     {
-        let output = std::process::Command::new("/bin/ps").args(["-axo", "comm="]).output().map_err(|_| "无法核对剩余 Codex 写入进程")?;
-        if !output.status.success() { return Err("无法核对剩余 Codex 写入进程".into()); }
-        if has_codex_writer(&output.stdout) {
-            return Err("仍有 Codex CLI 写入进程；未写入历史，请退出该进程后重新预览".into());
+        if !super::quiet_window::can_run_with_desktop(&t.view.item_ids) {
+            quiet.desktop_running = false;
         }
-        quiet.desktop_running = false;
     }
-    let result = apply_body(&quiet, t, &guard);
+    let result = window.with_quiet(&quiet, || apply_body(&quiet, t, &guard));
     // 无论修复成功与否都恢复客户端，避免把用户留在已关闭状态。
     let restored = window.restore();
     let out = result?;
@@ -1371,14 +1378,35 @@ impl PreparedOrdinary {
         Ok(())
     }
 }
-pub(super) fn prepare_ordinary(ctx: &Context, id: &str) -> Result<PreparedOrdinary> {
+pub(super) fn prepare_ordinary(
+    ctx: &Context,
+    id: &str,
+    report: &DiagnosticReport,
+) -> Result<PreparedOrdinary> {
     if !matches!(
         id,
         "residual_manifest" | "residual_cache" | "project_state_integrity" | "state_db_relocation"
     ) {
         return Err("不支持的普通尾项".into());
     }
-    let ticket = preview(ctx, id)?;
+    // Preserve the original selection, then check this item's current eligibility
+    // without re-running every unrelated diagnostic (in particular all histories).
+    let current = match id {
+        "project_state_integrity" => super::project_state::inspect(ctx),
+        "state_db_relocation" => super::state_db_relocation::inspect(ctx, &inspect::config(ctx)?)?,
+        _ => {
+            let config = inspect::config(ctx)?;
+            let kind = super::residual_cleanup::Kind::ALL
+                .into_iter()
+                .find(|k| k.id() == id)
+                .ok_or("不支持的普通尾项")?;
+            super::residual_cleanup::diagnose(ctx, &config, true, kind)
+        }
+    };
+    if !current.fixable || current.status == "ok" {
+        return Err("当前没有可自动修复的项目；请重新检测并展开问题详情".into());
+    }
+    let ticket = preview_from_report(ctx, id, None, report)?;
     let mut sources = std::collections::BTreeMap::new();
     for file in &ticket.files {
         sources.insert(file.path.clone(), ordinary_stamp(&file.path)?);
@@ -1400,10 +1428,17 @@ pub(super) fn stat_key(m: &std::fs::Metadata) -> StatKey {
 /// keeps its length and SHA-256 instead of being read again.
 static HASHED: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (StatKey, u64, String)>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
-pub(super) fn reused_hash(path: &Path, key: &StatKey) -> Option<(u64, String)> {
-    let cache = HASHED.lock().ok()?;
-    let (k, len, sha256) = cache.get(path)?;
-    (k == key).then(|| (*len, sha256.clone()))
+pub(super) fn reused_hash(path: &Path, metadata: &std::fs::Metadata) -> Option<(u64, String)> {
+    let key = stat_key(metadata);
+    if let Some((k, len, sha256)) = HASHED.lock().ok()?.get(path) {
+        if *k == key {
+            return Some((*len, sha256.clone()));
+        }
+    }
+    let hash = atelier_maintenance_core::threads::observation::repair_sha256(path, metadata)?;
+    let sha256 = hash.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    remember_hash(path, key, metadata.len(), &sha256);
+    Some((metadata.len(), sha256))
 }
 pub(super) fn remember_hash(path: &Path, key: StatKey, len: u64, sha256: &str) {
     if let Ok(mut cache) = HASHED.lock() {
@@ -1411,6 +1446,12 @@ pub(super) fn remember_hash(path: &Path, key: StatKey, len: u64, sha256: &str) {
     }
 }
 pub(super) fn ordinary_stamp(path: &Path) -> Result<Option<super::native_orphans::EffectStamp>> {
+    ordinary_stamp_inner(path, false)
+}
+fn ordinary_stamp_inner(
+    path: &Path,
+    readback: bool,
+) -> Result<Option<super::native_orphans::EffectStamp>> {
     use std::io::Read;
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
@@ -1421,8 +1462,10 @@ pub(super) fn ordinary_stamp(path: &Path) -> Result<Option<super::native_orphans
         return Err("普通维护目标不是普通文件".into());
     }
     let key = stat_key(&metadata);
-    if let Some((length, sha256)) = reused_hash(path, &key) {
-        return Ok(Some((length, sha256, metadata.modified().ok())));
+    if !readback {
+        if let Some((length, sha256)) = reused_hash(path, &metadata) {
+            return Ok(Some((length, sha256, metadata.modified().ok())));
+        }
     }
     let mut file = std::fs::File::open(path).map_err(err)?;
     let mut hash = Sha256::new();
@@ -1436,17 +1479,12 @@ pub(super) fn ordinary_stamp(path: &Path) -> Result<Option<super::native_orphans
         length += n as u64;
         hash.update(&buffer[..n]);
     }
-    let after = std::fs::metadata(path).map_err(err)?;
-    if length != metadata.len()
-        || after.len() != metadata.len()
-        || after.modified().ok() != metadata.modified().ok()
-    {
+    let after = std::fs::symlink_metadata(path).map_err(err)?;
+    if length != metadata.len() || stat_key(&after) != key {
         return Err("普通维护目标读取期间变化".into());
     }
     let sha256 = format!("{:x}", hash.finalize());
-    if stat_key(&after) == key {
-        remember_hash(path, key, length, &sha256);
-    }
+    remember_hash(path, key, length, &sha256);
     Ok(Some((length, sha256, metadata.modified().ok())))
 }
 #[derive(Clone)]
@@ -1524,7 +1562,7 @@ pub(super) fn apply_ordinary_certified(
     let outcome = apply_ordinary_after_approved_prefix(ctx, &ticket, guard, prefix);
     let mut effects = std::collections::BTreeMap::new();
     for (path, current_before) in before {
-        let actual = ordinary_stamp(&path)?;
+        let actual = ordinary_stamp_inner(&path, true)?;
         let same_content =
             |a: &Option<super::native_orphans::EffectStamp>,
              b: &Option<super::native_orphans::EffectStamp>| {

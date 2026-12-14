@@ -332,8 +332,47 @@ describe('system diagnostic dialog', () => {
     await flushPromises()
     expect(api.previewRepair).toHaveBeenCalledWith('all')
     expect(api.applyRepair).toHaveBeenCalledWith('repair-ticket')
+    expect(api.runDiagnostics).toHaveBeenCalledOnce()
+    expect(wrapper!.findAll('.mnt-fix')).toHaveLength(0)
     expect(wrapper!.text()).toContain('已备份并修复 2 项')
     expect(wrapper!.findAll('.mnt-item')).toHaveLength(34)
+  })
+
+  it('keeps a newer report when an old batch result arrives', async () => {
+    const previous = report()
+    api.applyRepair.mockResolvedValueOnce({
+      fixedIds: [],
+      failedIds: [],
+      details: ['过期的批次记录'],
+      backupPath: null,
+      report: { ...previous, checkedAt: previous.checkedAt - 1, items: [] },
+    })
+    wrapper = mount(DiagnosticDialog, { attachTo: document.body })
+    await flushPromises()
+    await button('全部修复').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.mnt-item')).toHaveLength(34)
+    expect(wrapper.text()).not.toContain('过期的批次记录')
+    expect(wrapper.emitted('completed')).toHaveLength(1)
+    expect(api.runDiagnostics).toHaveBeenCalledOnce()
+  })
+
+  it('publishes the batch readback once and ignores a result after unmount', async () => {
+    const onCompleted = vi.fn()
+    let finish!: (value: unknown) => void
+    api.applyRepair.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+    wrapper = mount(DiagnosticDialog, { attachTo: document.body, props: { onCompleted } })
+    await flushPromises()
+    await button('全部修复').trigger('click')
+    await flushPromises()
+    expect(api.applyRepair).toHaveBeenCalledOnce()
+    expect(onCompleted).toHaveBeenCalledOnce()
+    wrapper.unmount()
+    wrapper = undefined
+    finish({ details: [], report: { ...report(), items: [] } })
+    await flushPromises()
+    expect(onCompleted).toHaveBeenCalledOnce()
+    expect(api.runDiagnostics).toHaveBeenCalledOnce()
   })
 
   it('shows the all-clear line instead of the list when nothing is wrong', async () => {

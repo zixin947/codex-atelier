@@ -34,6 +34,89 @@ fn stamp(path: &Path) -> Result<Option<Stamp>> {
         identity,
     }))
 }
+type DatabaseVersion = (Option<Stamp>, Option<Stamp>);
+type Observed = std::collections::BTreeMap<PathBuf, std::rc::Rc<ObservedCopy>>;
+#[derive(Default)]
+struct RepairDatabases {
+    digests: std::collections::BTreeMap<PathBuf, (DatabaseVersion, String)>,
+    copies: Observed,
+}
+fn versioned(version: &DatabaseVersion) -> bool {
+    cfg!(unix)
+        && version.0.is_some()
+        && [&version.0, &version.1]
+            .into_iter()
+            .all(|s| s.as_ref().is_none_or(|s| s.modified.is_some()))
+}
+fn version(path: &Path) -> Result<DatabaseVersion> {
+    Ok((
+        stamp(path)?,
+        stamp(&PathBuf::from(format!("{}-wal", path.display())))?,
+    ))
+}
+thread_local! {
+    static REPAIR_DATABASES: std::cell::RefCell<Option<RepairDatabases>> = const { std::cell::RefCell::new(None) };
+}
+pub(super) fn with_repair_databases<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<RepairDatabases>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            REPAIR_DATABASES.set(self.0.take());
+        }
+    }
+    let _reset = Reset(REPAIR_DATABASES.replace(Some(RepairDatabases::default())));
+    f()
+}
+pub(super) fn repair_active() -> bool {
+    REPAIR_DATABASES.with_borrow(Option::is_some)
+}
+fn cached_digest(path: &Path, version: &DatabaseVersion) -> Option<String> {
+    REPAIR_DATABASES.with_borrow(|cache| {
+        let (prior, value) = cache.as_ref()?.digests.get(path)?;
+        (prior == version).then(|| value.clone())
+    })
+}
+/// Project simulations use the same raw DB/WAL copy policy outside observation
+/// scopes. A normalized observation copy cannot stand in for this baseline.
+pub(super) fn project_baseline(path: &Path) -> Option<String> {
+    if !repair_active() || atelier_maintenance_core::threads::observation::active() {
+        return None;
+    }
+    cached_digest(path, &version(path).ok()?)
+}
+/// Key the digest to the version actually copied by the successful snapshot
+/// attempt. A writable projection may only consult this *before* its first SQL.
+pub(super) fn with_database_baseline<T>(
+    path: &Path,
+    readback: bool,
+    mut read: impl FnMut(&rusqlite::Connection, String) -> Result<T>,
+) -> Result<T> {
+    let (result, version, digest) = with_versioned_snapshot(
+        path,
+        |_, connection, version| {
+            let cached = if readback {
+                None
+            } else {
+                cached_digest(path, version)
+            };
+            let digest = match cached {
+                Some(value) => value,
+                None => super::native_orphans::logical_database_digest(connection)?,
+            };
+            let result = read(connection, digest.clone())?;
+            Ok((result, version.clone(), digest))
+        },
+        || {},
+    )?;
+    if versioned(&version) {
+        REPAIR_DATABASES.with_borrow_mut(|cache| {
+            if let Some(cache) = cache {
+                cache.digests.insert(path.into(), (version, digest));
+            }
+        });
+    }
+    Ok(result)
+}
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Result<Self> {
@@ -50,10 +133,11 @@ impl Drop for Scratch {
 struct ObservedCopy {
     _scratch: Scratch,
     path: PathBuf,
-    source_stamp: (Option<Stamp>, Option<Stamp>),
+    source_stamp: DatabaseVersion,
+    private_stamp: Option<DatabaseVersion>,
 }
 thread_local! {
-    static OBSERVED: std::cell::RefCell<Option<std::collections::BTreeMap<PathBuf, ObservedCopy>>> = const { std::cell::RefCell::new(None) };
+    static OBSERVED: std::cell::RefCell<Option<Observed>> = const { std::cell::RefCell::new(None) };
     static LIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 /// Full diagnostic reads share streaming summaries, bounded to 4 GiB per operation.
@@ -130,6 +214,49 @@ pub(super) fn with_observation<T>(read: impl FnOnce() -> Result<T>) -> Result<T>
         Ok(result)
     })
 }
+/// Only the immutable, WAL-folded read copy can cross observation scopes.
+/// Every writable simulation and every producer readback still gets a fresh copy.
+fn observed_copy(path: &Path, before: &DatabaseVersion) -> Result<std::rc::Rc<ObservedCopy>> {
+    if let Some(copy) =
+        REPAIR_DATABASES.with_borrow(|batch| batch.as_ref()?.copies.get(path).cloned())
+    {
+        if &copy.source_stamp == before
+            && copy
+                .private_stamp
+                .as_ref()
+                .is_some_and(|expected| version(&copy.path).as_ref() == Ok(expected))
+        {
+            return Ok(copy);
+        }
+    }
+    let (scratch, copy, source_stamp) = with_versioned_snapshot(
+        path,
+        |_, connection, source| {
+            let scratch = Scratch::new()?;
+            let copy = scratch.0.join("observed.sqlite");
+            connection
+                .execute("VACUUM INTO ?1", [copy.to_string_lossy().as_ref()])
+                .map_err(|_| "无法建立本轮会话观察快照")?;
+            Ok((scratch, copy, source.clone()))
+        },
+        || {},
+    )?;
+    let private_stamp = version(&copy).ok().filter(versioned);
+    let observed = std::rc::Rc::new(ObservedCopy {
+        _scratch: scratch,
+        path: copy,
+        source_stamp,
+        private_stamp,
+    });
+    if versioned(&observed.source_stamp) && observed.private_stamp.is_some() {
+        REPAIR_DATABASES.with_borrow_mut(|batch| {
+            if let Some(batch) = batch {
+                batch.copies.insert(path.into(), observed.clone());
+            }
+        });
+    }
+    Ok(observed)
+}
 pub(super) fn with_observed_path<T>(
     path: &Path,
     mut read: impl FnMut(&Path, &rusqlite::Connection) -> Result<T>,
@@ -137,47 +264,22 @@ pub(super) fn with_observed_path<T>(
     if !OBSERVED.with(|s| s.borrow().is_some()) {
         return with_snapshot_path(path, read);
     }
-    let before = (
-        stamp(path)?,
-        stamp(&PathBuf::from(format!("{}-wal", path.display())))?,
-    );
-    let existing = OBSERVED.with(|s| {
-        s.borrow()
-            .as_ref()
-            .unwrap()
-            .get(path)
-            .map(|c| (c.path.clone(), c.source_stamp.clone()))
-    });
-    let copy = match existing {
-        Some((copy, expected)) => {
-            if before != expected && !live() {
-                return Err("会话索引在本轮观察期间变化；请重新检测".into());
-            }
-            copy
-        }
+    let before = version(path)?;
+    let existing = OBSERVED.with_borrow(|scope| scope.as_ref()?.get(path).cloned());
+    let observed = match existing {
+        Some(copy) => copy,
         None => {
-            let (scratch, copy) = with_snapshot_path(path, |_, connection| {
-                // Each retry owns a fresh destination. VACUUM includes committed WAL pages.
-                let scratch = Scratch::new()?;
-                let copy = scratch.0.join("observed.sqlite");
-                connection
-                    .execute("VACUUM INTO ?1", [copy.to_string_lossy().as_ref()])
-                    .map_err(|_| "无法建立本轮会话观察快照")?;
-                Ok((scratch, copy))
-            })?;
-            OBSERVED.with(|s| {
-                s.borrow_mut().as_mut().unwrap().insert(
-                    path.into(),
-                    ObservedCopy {
-                        _scratch: scratch,
-                        path: copy.clone(),
-                        source_stamp: before.clone(),
-                    },
-                )
+            let copy = observed_copy(path, &before)?;
+            OBSERVED.with_borrow_mut(|scope| {
+                scope.as_mut().unwrap().insert(path.into(), copy.clone());
             });
             copy
         }
     };
+    if before != observed.source_stamp && !live() {
+        return Err("会话索引在本轮观察期间变化；请重新检测".into());
+    }
+    let copy = observed.path.clone();
     let connection = inspect::open_db(&copy, false)?;
     let result = read(&copy, &connection);
     if !live()
@@ -281,6 +383,13 @@ pub(super) fn take_snapshot_count() -> usize {
 fn with_snapshot_hook<T>(
     path: &Path,
     mut read: impl FnMut(&Path, &rusqlite::Connection) -> Result<T>,
+    after_copy: impl FnMut(),
+) -> Result<T> {
+    with_versioned_snapshot(path, |p, c, _| read(p, c), after_copy)
+}
+fn with_versioned_snapshot<T>(
+    path: &Path,
+    mut read: impl FnMut(&Path, &rusqlite::Connection, &DatabaseVersion) -> Result<T>,
     mut after_copy: impl FnMut(),
 ) -> Result<T> {
     let wal = PathBuf::from(format!("{}-wal", path.display()));
@@ -318,7 +427,7 @@ fn with_snapshot_hook<T>(
             if health != "ok" {
                 return Err("会话索引快照结构无效；未返回不完整统计".into());
             }
-            read(&db, &connection)
+            read(&db, &connection, &before)
         })();
         if before != (stamp(path)?, stamp(&wal)?) {
             continue;
@@ -486,4 +595,108 @@ mod tests {
         fs::write(temp.0.join("source.sqlite-wal"), vec![0; 64]).unwrap();
         assert!(read_rows(&p).unwrap_err().contains("WAL"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn database_baselines_require_matching_db_and_wal_and_always_reread_after_writes() {
+    use super::native_orphans::FRESH_DIGESTS;
+    let tmp = Scratch::new().unwrap();
+    let db = tmp.0.join("state.sqlite");
+    let wal = tmp.0.join("state.sqlite-wal");
+    let c = rusqlite::Connection::open(&db).unwrap();
+    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+        CREATE TABLE rows(value TEXT); INSERT INTO rows VALUES('first'); PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+    let read = |force| with_database_baseline(&db, force, |_, digest| Ok(digest)).unwrap();
+    let restore_time = |path: &Path, before: &fs::Metadata| {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(before.modified().unwrap())
+            .unwrap();
+        let after = fs::metadata(path).unwrap();
+        assert_eq!(
+            (before.len(), before.modified().unwrap()),
+            (after.len(), after.modified().unwrap())
+        );
+    };
+    with_repair_databases(|| {
+        FRESH_DIGESTS.set(0);
+        let initial = read(false);
+        assert_eq!(initial, read(false));
+        assert_eq!(FRESH_DIGESTS.get(), 1);
+        assert_eq!(initial, read(true));
+        assert_eq!(FRESH_DIGESTS.get(), 2);
+        let main = fs::metadata(&db).unwrap();
+        c.execute_batch("UPDATE rows SET value='other'; PRAGMA wal_checkpoint(TRUNCATE);")
+            .unwrap();
+        restore_time(&db, &main);
+        let changed = read(false);
+        assert_ne!(initial, changed);
+        assert_eq!(FRESH_DIGESTS.get(), 3);
+        c.execute_batch("UPDATE rows SET value='third';").unwrap();
+        let pending = read(false);
+        assert_ne!(pending, changed);
+        let before = fs::metadata(&wal).unwrap();
+        // Replace the WAL by a distinct, valid single-commit WAL from the same schema.
+        let alt = tmp.0.join("other.sqlite");
+        fs::copy(&db, &alt).unwrap();
+        let other = rusqlite::Connection::open(&alt).unwrap();
+        other
+            .execute_batch("PRAGMA wal_autocheckpoint=0; UPDATE rows SET value='final';")
+            .unwrap();
+        let bytes = fs::read(tmp.0.join("other.sqlite-wal")).unwrap();
+        let original = fs::read(&wal).unwrap();
+        fs::write(&wal, bytes).unwrap();
+        restore_time(&wal, &before);
+        let replaced = read(false);
+        assert_ne!(pending, replaced);
+        assert_eq!(FRESH_DIGESTS.get(), 5);
+        assert_eq!(read(true), replaced);
+        assert_eq!(FRESH_DIGESTS.get(), 6);
+        fs::write(&wal, original).unwrap();
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn repeated_reports_reuse_read_only_copy_but_reject_changed_db_and_private_copy() {
+    let tmp = Scratch::new().unwrap();
+    let db = tmp.0.join("state.sqlite");
+    let c = rusqlite::Connection::open(&db).unwrap();
+    c.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES('before')")
+        .unwrap();
+    let read = || {
+        with_observation(|| {
+            with_observed_path(&db, |copy, connection| {
+                let value = connection
+                    .query_row("SELECT x FROM t", [], |row| row.get::<_, String>(0))
+                    .unwrap();
+                Ok((copy.to_owned(), value))
+            })
+        })
+        .unwrap()
+    };
+    with_repair_databases(|| {
+        take_snapshot_count();
+        let first = read();
+        assert_eq!(first, read());
+        assert_eq!(take_snapshot_count(), 1);
+        let before = fs::metadata(&db).unwrap();
+        c.execute_batch("UPDATE t SET x='after!'").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&db)
+            .unwrap()
+            .set_modified(before.modified().unwrap())
+            .unwrap();
+        assert_eq!(before.len(), fs::metadata(&db).unwrap().len());
+        let after = read();
+        assert_eq!(after.1, "after!");
+        assert_ne!(first.0, after.0);
+        fs::write(&after.0, b"modified private copy").unwrap();
+        assert_eq!(read().1, "after!");
+        assert_eq!(take_snapshot_count(), 2);
+    });
 }

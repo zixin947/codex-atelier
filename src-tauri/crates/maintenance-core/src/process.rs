@@ -7,6 +7,13 @@ use std::{
     time::Duration,
 };
 
+#[path = "process/repair.rs"]
+mod repair;
+use repair::{has_main, DesktopTree};
+pub use repair::{
+    preview_repair_stop, repair_desktop_running, require_repair_quiet, RepairStopPreview,
+};
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProcessEntry {
     pub pid: u32,
@@ -170,6 +177,7 @@ pub enum BundleField {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Operation {
     Processes,
+    ProcessTree,
     CommandForPid(u32),
     FindBundles,
     BundleValue { bundle: PathBuf, field: BundleField },
@@ -182,12 +190,13 @@ impl Operation {
     pub fn argv(&self) -> (&'static str, Vec<OsString>) {
         let args = |a: &[&str]| a.iter().map(OsString::from).collect();
         match self{
+   Self::ProcessTree=>("/bin/ps",args(&["-ax","-o","pid=,ppid=,comm="])),
    Self::Processes=>("ps",args(&["-ax","-o","pid=,command="])),
    Self::CommandForPid(pid)=>("ps",vec!["-p".into(),pid.to_string().into(),"-o".into(),"command=".into()]),
    Self::FindBundles=>("/usr/bin/mdfind",args(&["kMDItemCFBundleIdentifier == 'com.openai.codex'"])),
    Self::BundleValue{bundle,field}=>("/usr/bin/plutil",vec!["-extract".into(),match field{BundleField::Identifier=>"CFBundleIdentifier",BundleField::Executable=>"CFBundleExecutable"}.into(),"raw".into(),"-o".into(),"-".into(),bundle.join("Contents/Info.plist").into_os_string()]),
    Self::IsAppRunning=>("/usr/bin/osascript",args(&["-e","application id \"com.openai.codex\" is running"])),
-   Self::QuitApp=>("/usr/bin/osascript",args(&["-e","if application id \"com.openai.codex\" is running then\n    tell application id \"com.openai.codex\" to quit\nend if"])),
+   Self::QuitApp=>("/usr/bin/osascript",args(&["-e","if application id \"com.openai.codex\" is running then\n    ignoring application responses\n        tell application id \"com.openai.codex\" to quit\n    end ignoring\nend if"])),
    Self::OpenBundle(p)=>("/usr/bin/open",vec![p.as_os_str().to_owned()]),
    Self::DbHolders(paths)=>{let mut a=args(&["-t","--"]);a.extend(paths.iter().map(|p|p.as_os_str().to_owned()));("lsof",a)},
   }
@@ -229,6 +238,12 @@ impl Runner for SystemRunner {
                 .args(args)
                 .stdin(std::process::Stdio::null())
                 .output()?;
+            if matches!(op, Operation::DbHolders(_))
+                && !out.status.success()
+                && out.status.code() != Some(1)
+            {
+                return Err(io::Error::other("无法核对线程库持有者"));
+            }
             Ok(CommandOutput {
                 success: out.status.success(),
                 stdout: out.stdout,
@@ -244,30 +259,12 @@ impl Runner for SystemRunner {
             ))
         }
     }
-    fn signal_kill(&self, pid: u32) -> io::Result<()> {
-        #[cfg(target_os = "macos")]
-        {
-            unsafe extern "C" {
-                fn kill(pid: i32, sig: i32) -> i32;
-            }
-            if unsafe { kill(pid as i32, 9) } == 0 {
-                return Ok(());
-            }
-            let e = io::Error::last_os_error();
-            if e.raw_os_error() == Some(3) {
-                Ok(())
-            } else {
-                Err(e)
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = pid;
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "installed arm64 lifecycle is macOS-only",
-            ))
-        }
+    fn signal_kill(&self, _: u32) -> io::Result<()> {
+        // Defense in depth for callers compiled against the old Runner API.
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Desktop maintenance cannot send process signals",
+        ))
     }
     fn exists(&self, path: &Path) -> bool {
         std::fs::metadata(path).is_ok()
@@ -337,7 +334,14 @@ impl std::fmt::Display for ProcessError {
         match self {
             Self::Command { operation, detail } => write!(f, "{operation} failed: {detail}"),
             Self::NotFound(s) | Self::InvalidBundle(s) => f.write_str(s),
-            Self::ExternalWriters(p) => write!(f, "CODEX_EXTERNAL_WRITER_RUNNING: {}", describe(p)),
+            Self::ExternalWriters(p) => {
+                let names = p
+                    .iter()
+                    .map(|p| format!("PID {} {}", p.pid, p.command))
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                write!(f, "CODEX_EXTERNAL_WRITER_RUNNING: 目标线程库被外部进程占用，请手动关闭后重试。{names}")
+            }
             Self::ProtectedDbHolders(p) => {
                 write!(f, "CODEX_DB_HELD_BY_PROTECTED_PROCESS: {}", describe(p))
             }
@@ -503,8 +507,7 @@ impl ProcessContext {
         }
     }
 }
-/// 1.2.7 sorts numeric versions descending, then Path components ascending.
-pub fn runtime_state_db_candidates(r: &impl Runner, ctx: &ProcessContext) -> Vec<PathBuf> {
+fn state_db_roots(r: &impl Runner, ctx: &ProcessContext) -> Vec<PathBuf> {
     let config = r.read_text(&ctx.codex_home.join("config.toml")).ok();
     let configured = config
         .as_deref()
@@ -522,7 +525,7 @@ pub fn runtime_state_db_candidates(r: &impl Runner, ctx: &ProcessContext) -> Vec
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from)
         });
-    let roots = if let Some(p) = configured {
+    if let Some(p) = configured {
         vec![if p.is_relative() {
             ctx.cwd.as_ref().map(|cwd| cwd.join(&p)).unwrap_or(p)
         } else {
@@ -530,7 +533,11 @@ pub fn runtime_state_db_candidates(r: &impl Runner, ctx: &ProcessContext) -> Vec
         }]
     } else {
         vec![ctx.codex_home.join("sqlite"), ctx.codex_home.clone()]
-    };
+    }
+}
+/// 1.2.7 sorts numeric versions descending, then Path components ascending.
+pub fn runtime_state_db_candidates(r: &impl Runner, ctx: &ProcessContext) -> Vec<PathBuf> {
+    let roots = state_db_roots(r, ctx);
     let mut paths = Vec::new();
     for root in roots {
         for path in r.read_dir(&root).unwrap_or_default() {
@@ -656,16 +663,9 @@ pub fn protected_codex_db_holders(r: &impl Runner, ctx: &ProcessContext) -> Vec<
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProcessPolicy {
+    /// Original policy names are retained. Repairs use the same Desktop-only exit rule.
     ForceCloseAll,
     DesktopTransition,
-}
-fn reject_external(r: &impl Runner) -> Result<(), ProcessError> {
-    let writers = collect_external_codex_writers(r)?;
-    if writers.is_empty() {
-        Ok(())
-    } else {
-        Err(ProcessError::ExternalWriters(writers))
-    }
 }
 fn desktop_targets(
     r: &impl Runner,
@@ -684,7 +684,7 @@ fn desktop_targets(
         })
         .collect())
 }
-/// Preview includes policy0 external CLI targets and policy1 rejection before any signal.
+/// Preview retains the full writer set, including CLI blockers that must exit on their own.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StopPreview {
     pub policy: ProcessPolicy,
@@ -709,24 +709,15 @@ pub fn preview_stop(
         protected_db_holders: protected_codex_db_holders(r, ctx),
     })
 }
-/// Each target is attempted; ESRCH handling belongs to the concrete signal runner.
-pub fn force_kill_targets(r: &impl Runner, targets: &[ProcessEntry]) -> Result<(), ProcessError> {
-    let errors = targets
-        .iter()
-        .filter_map(|p| {
-            r.signal_kill(p.pid)
-                .err()
-                .map(|e| format!("{} (pid {}): {}", p.command, p.pid, e))
-        })
-        .collect::<Vec<_>>();
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(ProcessError::Command {
-            operation: "force kill",
-            detail: errors.join(" | "),
-        })
+/// Legacy low-level API. Reject every nonempty list without dispatching a signal.
+pub fn force_kill_targets(_: &impl Runner, targets: &[ProcessEntry]) -> Result<(), ProcessError> {
+    if targets.is_empty() {
+        return Ok(());
     }
+    Err(ProcessError::Command {
+        operation: "force kill disabled",
+        detail: describe(targets),
+    })
 }
 fn check_protected(r: &impl Runner, ctx: &ProcessContext) -> Result<(), ProcessError> {
     let p = protected_codex_db_holders(r, ctx);
@@ -736,25 +727,21 @@ fn check_protected(r: &impl Runner, ctx: &ProcessContext) -> Result<(), ProcessE
         Err(ProcessError::ProtectedDbHolders(p))
     }
 }
+/// Backward-compatible entry point for waiting on residual writers. No PID control.
 pub fn kill_codex_targets_until_clear(
     r: &impl Runner,
     ctx: &ProcessContext,
 ) -> Result<(), ProcessError> {
     let start = r.now();
-    let mut last_signal_error = None;
     loop {
         let writers = collect_codex_kill_targets(r, ctx)?;
         if writers.is_empty() {
             return check_protected(r, ctx);
         }
         if r.now().saturating_sub(start) >= Duration::from_secs(3) {
-            return Err(ProcessError::ForceKillTimeout {
-                writers,
-                last_signal_error,
-            });
+            return Err(quiet_timeout(r, ctx, writers, None));
         }
-        last_signal_error = force_kill_targets(r, &writers).err().map(|e| e.to_string());
-        r.sleep(Duration::from_millis(300))
+        r.sleep(Duration::from_millis(300));
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -766,68 +753,57 @@ pub fn force_close_all(
     ctx: &ProcessContext,
 ) -> Result<ForceCloseReport, ProcessError> {
     let processes = collect_codex_kill_targets(r, ctx)?;
+    prepare_transition(r, ctx, DESKTOP_QUIT_TIMEOUT, ProcessPolicy::ForceCloseAll)?;
+    // The explicit manual command still reports outstanding CLI targets.
     kill_codex_targets_until_clear(r, ctx)?;
     Ok(ForceCloseReport { processes })
 }
+
+/// The measured Desktop tree needs ~6 s to drain. Exit as soon as it clears;
+/// 10 s is a deadline, never a fallback to signaling a process.
+pub const DESKTOP_QUIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn request_quit(r: &impl Runner) -> Result<(), ProcessError> {
+    checked_output(r, &Operation::QuitApp, "osascript quit").map(|_| ())
+}
+
 pub fn prepare_transition(
     r: &impl Runner,
     ctx: &ProcessContext,
     graceful_timeout: Duration,
-    policy: ProcessPolicy,
+    _policy: ProcessPolicy,
 ) -> Result<(), ProcessError> {
-    if policy == ProcessPolicy::DesktopTransition {
-        reject_external(r)?
-    }
-    if is_codex_app_running(r, ctx) {
-        let _ = r.output(&Operation::QuitApp);
-        let start = r.now();
-        loop {
-            if r.now().saturating_sub(start) >= graceful_timeout {
-                let _ = collect_codex_kill_targets(r, ctx);
-                break;
-            }
-            if collect_codex_kill_targets(r, ctx).is_ok_and(|p| p.is_empty()) {
-                break;
-            }
-            r.sleep(Duration::from_millis(100));
-        }
-    }
-    if policy == ProcessPolicy::ForceCloseAll {
-        return kill_codex_targets_until_clear(r, ctx);
-    }
-    let start = r.now();
-    let mut last_signal_error = None;
-    loop {
-        let writers = desktop_targets(r, ctx)?;
-        if writers.is_empty() {
-            return Ok(());
-        }
-        if r.now().saturating_sub(start) >= Duration::from_secs(3) {
-            return Err(ProcessError::DesktopForceKillTimeout {
-                writers,
-                last_signal_error,
-            });
-        }
-        last_signal_error = force_kill_targets(r, &writers).err().map(|e| e.to_string());
-        r.sleep(Duration::from_millis(300))
-    }
-}
-pub fn quiesce_transition_targets(
-    r: &impl Runner,
-    ctx: &ProcessContext,
-    writers: &[ProcessEntry],
-    policy: ProcessPolicy,
-) -> Result<(), ProcessError> {
-    if writers.is_empty() {
+    let mut tree = DesktopTree::default();
+    let targets = tree.inspect(r, ctx)?.checked_targets()?;
+    if !has_main(&targets) {
         return Ok(());
     }
-    match policy {
-        ProcessPolicy::ForceCloseAll => force_kill_targets(r, writers),
-        ProcessPolicy::DesktopTransition => {
-            reject_external(r)?;
-            force_kill_targets(r, &desktop_targets(r, ctx)?)
+    request_quit(r)?;
+    let start = r.now();
+    loop {
+        let writers = tree.inspect(r, ctx)?.checked_targets()?;
+        let elapsed = r.now().saturating_sub(start);
+        if writers.is_empty() && elapsed <= graceful_timeout {
+            return Ok(());
         }
+        let remaining = graceful_timeout.saturating_sub(elapsed);
+        if remaining.is_zero() {
+            return Err(quiet_timeout(r, ctx, writers, None));
+        }
+        r.sleep(Duration::from_millis(100).min(remaining));
     }
+}
+
+pub fn quiesce_transition_targets(
+    r: &impl Runner,
+    _ctx: &ProcessContext,
+    writers: &[ProcessEntry],
+    _policy: ProcessPolicy,
+) -> Result<(), ProcessError> {
+    if has_main(writers) {
+        request_quit(r)?;
+    }
+    Ok(())
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Generation {
@@ -893,10 +869,10 @@ fn quiet_timeout(
     writers: Vec<ProcessEntry>,
     last_signal_error: Option<String>,
 ) -> ProcessError {
-    let kind = if writers.is_empty() {
-        QuietTimeoutKind::UnconfirmedWindow
-    } else if is_codex_app_running(r, ctx) {
+    let kind = if is_codex_app_running(r, ctx) {
         QuietTimeoutKind::QuitBlocked
+    } else if writers.is_empty() {
+        QuietTimeoutKind::UnconfirmedWindow
     } else {
         QuietTimeoutKind::OrphanWriter
     };
@@ -907,13 +883,31 @@ fn quiet_timeout(
     }
 }
 /// Require a continuous 700 ms empty interval, sampling at 80 ms. A successfully
-/// quiesced generation is not signaled again; new PIDs reset that decision.
+/// requested generation receives no repeat quit. New PIDs reset that decision.
 pub fn enforce_quiet_window(
     r: &impl Runner,
     ctx: &ProcessContext,
     timeout: Duration,
     initially_quiet: bool,
     policy: ProcessPolicy,
+) -> Result<u32, ProcessError> {
+    enforce_for_tree(
+        r,
+        ctx,
+        timeout,
+        initially_quiet,
+        policy,
+        DesktopTree::default(),
+    )
+}
+
+fn enforce_for_tree(
+    r: &impl Runner,
+    ctx: &ProcessContext,
+    timeout: Duration,
+    initially_quiet: bool,
+    policy: ProcessPolicy,
+    mut tree: DesktopTree,
 ) -> Result<u32, ProcessError> {
     let start = r.now();
     let mut tracker = WriterGenerationTracker::new(initially_quiet);
@@ -922,7 +916,7 @@ pub fn enforce_quiet_window(
     let mut last_signal_error = None;
     loop {
         let now = r.now();
-        let writers = collect_codex_kill_targets(r, ctx)?;
+        let writers = tree.inspect(r, ctx)?.checked_targets()?;
         let generation = tracker.observe(&writers);
         if generation == Generation::Respawn {
             respawns = respawns.saturating_add(1)
@@ -945,7 +939,6 @@ pub fn enforce_quiet_window(
         if writers.is_empty() {
             let since = empty_since.get_or_insert(now);
             if now.saturating_sub(*since) >= Duration::from_millis(700) {
-                check_protected(r, ctx)?;
                 return Ok(respawns);
             }
         } else {
@@ -995,6 +988,7 @@ pub fn launch_codex_app(r: &impl Runner, ctx: &ProcessContext) -> Result<u32, Pr
 /// observed writer during a protected transition as a respawn.
 #[derive(Debug)]
 pub struct FencePoller {
+    tree: DesktopTree,
     tracker: WriterGenerationTracker,
     respawns: u32,
     tainted: bool,
@@ -1002,6 +996,7 @@ pub struct FencePoller {
 impl Default for FencePoller {
     fn default() -> Self {
         Self {
+            tree: Default::default(),
             tracker: WriterGenerationTracker::new(true),
             respawns: 0,
             tainted: false,
@@ -1021,7 +1016,11 @@ impl FencePoller {
         ctx: &ProcessContext,
         policy: ProcessPolicy,
     ) -> Result<Generation, ProcessError> {
-        let writers = match collect_codex_kill_targets(r, ctx) {
+        let writers = match self
+            .tree
+            .inspect(r, ctx)
+            .and_then(RepairStopPreview::checked_targets)
+        {
             Ok(p) => p,
             Err(e) => {
                 self.tainted = true;
@@ -1060,6 +1059,30 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
     Arc,
 };
+impl ProcessError {
+    fn blocks_repair(&self) -> bool {
+        matches!(
+            self,
+            Self::ExternalWriters(_)
+                | Self::QuietTimeout { .. }
+                | Self::Command {
+                    operation: "lsof" | "osascript quit",
+                    ..
+                }
+        )
+    }
+}
+type FenceFailure = Arc<std::sync::OnceLock<ProcessError>>;
+thread_local! {
+    static ACTIVE_FENCE: std::cell::RefCell<Option<FenceFailure>> = const { std::cell::RefCell::new(None) };
+}
+/// Once a holder is observed, all further mutation checkpoints fail even if it exits.
+pub fn check_repair_fence() -> Result<(), ProcessError> {
+    ACTIVE_FENCE.with_borrow(|fence| match fence.as_ref().and_then(|f| f.get()) {
+        Some(e) => Err(e.clone()),
+        None => Ok(()),
+    })
+}
 /// An actual named worker remains active while the caller performs a transition.
 /// `finish` stops/joins it and performs the final native sweep. Dropping without
 /// finish stops/joins but does not claim a successful final quiet check.
@@ -1072,7 +1095,8 @@ pub struct CodexTransitionFence<R: Runner + Send + Sync + 'static> {
     stop: Arc<AtomicBool>,
     respawns: Arc<AtomicU32>,
     tainted: Arc<AtomicBool>,
-    worker: Option<std::thread::JoinHandle<()>>,
+    worker: Option<std::thread::JoinHandle<DesktopTree>>,
+    blocked: FenceFailure,
 }
 impl<R: Runner + Send + Sync + 'static> CodexTransitionFence<R> {
     pub fn acquire(
@@ -1084,7 +1108,8 @@ impl<R: Runner + Send + Sync + 'static> CodexTransitionFence<R> {
     ) -> Result<Self, ProcessError> {
         let prepare = prepare_transition(runner.as_ref(), &ctx, graceful_timeout, policy);
         let mut tainted = prepare.is_err();
-        if mode == FenceMode::Strict {
+        // Database contention and rejected quits must abort even in best-effort mode.
+        if mode == FenceMode::Strict || prepare.as_ref().is_err_and(|e| e.blocks_repair()) {
             prepare?
         }
         let quiet = enforce_quiet_window(
@@ -1095,7 +1120,7 @@ impl<R: Runner + Send + Sync + 'static> CodexTransitionFence<R> {
             policy,
         );
         let initially_quiet = quiet.is_ok();
-        if mode == FenceMode::Strict {
+        if mode == FenceMode::Strict || quiet.as_ref().is_err_and(|e| e.blocks_repair()) {
             quiet?;
         } else if quiet.is_err() {
             tainted = true;
@@ -1110,18 +1135,26 @@ impl<R: Runner + Send + Sync + 'static> CodexTransitionFence<R> {
             respawns.clone(),
             tainted.clone(),
         );
+        let blocked = Arc::new(std::sync::OnceLock::new());
+        let first_error = blocked.clone();
         let worker = std::thread::Builder::new()
             .name("codex-transition-fence".into())
             .spawn(move || {
                 let mut poller = FencePoller::default();
                 while !s.load(Ordering::Acquire) {
-                    let _ = poller.poll(r.as_ref(), &c, policy);
+                    if let Err(error) = poller.poll(r.as_ref(), &c, policy) {
+                        if error.blocks_repair() {
+                            let _ = first_error.set(error);
+                            break;
+                        }
+                    }
                     n.store(poller.respawns(), Ordering::Release);
                     if poller.tainted() {
                         t.store(true, Ordering::Release)
                     }
                     r.sleep(Duration::from_millis(80));
                 }
+                poller.tree
             })
             .map_err(|e| ProcessError::Command {
                 operation: "CODEX_TRANSITION_FENCE_START_FAILED",
@@ -1137,40 +1170,58 @@ impl<R: Runner + Send + Sync + 'static> CodexTransitionFence<R> {
             respawns,
             tainted,
             worker: Some(worker),
+            blocked,
         })
+    }
+    pub fn during_repair<T>(&self, f: impl FnOnce() -> T) -> T {
+        struct Reset(Option<FenceFailure>);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                ACTIVE_FENCE.set(self.0.take());
+            }
+        }
+        let _reset = Reset(ACTIVE_FENCE.replace(Some(self.blocked.clone())));
+        f()
     }
     pub fn initially_quiet(&self) -> bool {
         self.initially_quiet
     }
-    fn halt(&mut self) {
+    fn halt(&mut self) -> DesktopTree {
         self.stop.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() {
-            if worker.join().is_err() {
-                self.tainted.store(true, Ordering::Release)
+            match worker.join() {
+                Ok(tree) => return tree,
+                Err(_) => self.tainted.store(true, Ordering::Release),
             }
         }
+        DesktopTree::default()
     }
     pub fn finish(mut self) -> Result<FenceReport, ProcessError> {
-        self.halt();
+        let mut tree = self.halt();
+        if let Some(e) = self.blocked.get() {
+            return Err(e.clone());
+        }
         let final_sweep = (|| {
-            let writers = collect_codex_kill_targets(self.runner.as_ref(), &self.ctx)?;
+            let writers = tree
+                .inspect(self.runner.as_ref(), &self.ctx)?
+                .checked_targets()?;
             if writers.is_empty() {
-                check_protected(self.runner.as_ref(), &self.ctx)?;
                 Ok(0)
             } else {
-                enforce_quiet_window(
+                enforce_for_tree(
                     self.runner.as_ref(),
                     &self.ctx,
                     Duration::from_secs(4),
                     true,
                     self.policy,
+                    tree,
                 )
             }
         })();
         let final_respawns = match final_sweep {
             Ok(n) => n,
             Err(e) => {
-                if self.mode == FenceMode::Strict {
+                if self.mode == FenceMode::Strict || e.blocks_repair() {
                     return Err(e);
                 }
                 self.tainted.store(true, Ordering::Release);
@@ -1188,7 +1239,7 @@ impl<R: Runner + Send + Sync + 'static> CodexTransitionFence<R> {
 }
 impl<R: Runner + Send + Sync + 'static> Drop for CodexTransitionFence<R> {
     fn drop(&mut self) {
-        self.halt()
+        self.halt();
     }
 }
 

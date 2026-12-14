@@ -119,30 +119,16 @@ struct Context {
 }
 impl Context {
     fn native(app: &tauri::AppHandle) -> Result<Self> {
-        use super::process::Runner;
         let home = std::env::var_os("CODEX_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|v| PathBuf::from(v).join(".codex")))
             .ok_or("无法定位 Codex 目录")?;
-        let desktop_running = if let Some(p) = super::process::discover() {
-            super::process::SystemRunner.running(&p)?
-        } else {
-            false
-        };
         #[cfg(target_os = "macos")]
-        let desktop_running = desktop_running
-            || std::process::Command::new("/bin/ps")
-                .args(["-axo", "comm="])
-                .output()
-                .map_err(|_| "无法核对 Codex 进程")?
-                .stdout
-                .split(|b| *b == b'\n')
-                .filter_map(|l| std::str::from_utf8(l).ok())
-                .any(|line| {
-                    Path::new(line.trim())
-                        .file_name()
-                        .is_some_and(|n| n == "codex")
-                });
+        let desktop_running = atelier_maintenance_core::process::repair_desktop_running(
+            &atelier_maintenance_core::process::SystemRunner::default(),
+        ).map_err(err)?;
+        #[cfg(not(target_os = "macos"))]
+        let desktop_running = false;
         Ok(Self {
             home,
             app_root: app.path().app_data_dir().map_err(err)?,
@@ -153,6 +139,14 @@ impl Context {
             working_directory: std::env::current_dir().ok(),
             sqlite_home_env: std::env::var_os("CODEX_SQLITE_HOME"),
         })
+    }
+    fn process_context(&self) -> atelier_maintenance_core::process::ProcessContext {
+        atelier_maintenance_core::process::ProcessContext {
+            user_home: std::env::var_os("HOME").map(PathBuf::from),
+            codex_home: self.home.clone(),
+            sqlite_home_env: self.sqlite_home_env.clone(),
+            cwd: self.working_directory.clone(),
+        }
     }
     fn config(&self) -> PathBuf {
         self.home.join("config.toml")

@@ -7,7 +7,7 @@ use super::{
 use atelier_maintenance_core::{
     batch_repair::{self, BatchHost, BatchItem, ConfigPreparation, ItemFailure},
     manager::{self, FixResult},
-    process::{self, ProcessContext, ProcessPolicy, Runner},
+    process::{self, ProcessContext, Runner},
     transition_journal::TransitionTarget,
 };
 use std::{
@@ -33,6 +33,7 @@ impl ResyncPlan {
     }
 }
 pub(super) struct ReviewedBatch {
+    pub(super) history: atelier_maintenance_core::threads::observation::RepairHistory,
     identity: Arc<()>,
     home: PathBuf,
     app_root: PathBuf,
@@ -290,7 +291,7 @@ fn prepare_reviewed(
                 | "project_state_integrity"
                 | "state_db_relocation"
         ) {
-            ordinary.insert(id.clone(), repair::prepare_ordinary(ctx, id)?);
+            ordinary.insert(id.clone(), repair::prepare_ordinary(ctx, id, report)?);
         }
     }
     let mut changes=vec!["按原生顺序执行：认证完整性 → 解锁残留 → takeover备份 → syntax/third-party/profile/stale文本 → 必要时一次路由重同步 → 孤儿联合收养 → 固定11普通阶段".into()];
@@ -337,6 +338,7 @@ fn prepare_reviewed(
         warnings,
         requires_desktop_closed:!super::quiet_window::can_run_with_desktop(&ids)};
     let plan = ReviewedBatch {
+        history: Default::default(),
         identity: Arc::new(()),
         home: ctx.home.clone(),
         app_root: ctx.app_root.clone(),
@@ -444,26 +446,20 @@ impl<R: Runner> BatchHost for Host<'_, R> {
         {
             return Err(io_error("网关仍有在途写入"));
         }
-        let observed =
-            process::preview_stop(self.runner, self.process, ProcessPolicy::DesktopTransition)
-                .map_err(io_error)?;
-        if !observed.targets.is_empty()
-            || !observed.external_cli.is_empty()
-            || !observed.protected_db_holders.is_empty()
-        {
-            return Err(io_error("实际进程观察尚未确认维护写者静默"));
-        }
-        Ok(())
+        process::require_repair_quiet(self.runner, self.process).map_err(io_error)?;
+        process::check_repair_fence().map_err(io_error)
     }
     fn prepare_config(
         &mut self,
         item: ConfigPreparation,
     ) -> std::result::Result<String, io::Error> {
+        process::check_repair_fence().map_err(io_error)?;
         self.ensure_config().map_err(io_error)?;
         coordinator::batch_prepare_config(self.ctx, self.config.as_mut().unwrap(), item)
             .map_err(io_error)
     }
     fn resync_config(&mut self) -> std::result::Result<(), io::Error> {
+        process::check_repair_fence().map_err(io_error)?;
         self.ensure_config().map_err(io_error)?;
         let reviewed = self
             .plan
@@ -505,6 +501,7 @@ impl<R: Runner> BatchHost for Host<'_, R> {
 }
 impl<R: Runner> Host<'_, R> {
     fn dispatch_actual(&mut self, item: BatchItem) -> Result<FixResult> {
+        process::check_repair_fence().map_err(|e| e.to_string())?;
         let id = item.id();
         if let Some(reason) = &self.blocked {
             return Err(format!("前序部分效果未确认，停止后继写入：{reason}"));

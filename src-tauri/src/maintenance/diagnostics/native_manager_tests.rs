@@ -33,7 +33,7 @@ impl FakeRunner {
 impl Runner for FakeRunner {
     fn output(&self, op: &Operation) -> io::Result<CommandOutput> {
         self.calls.lock().unwrap().push(op.clone());
-        if *op == Operation::Processes
+        if matches!(op, Operation::Processes | Operation::ProcessTree)
             && self.release_auth_lock_after_failure.load(Ordering::SeqCst)
         {
             let journal = self
@@ -50,11 +50,12 @@ impl Runner for FakeRunner {
                     .store(false, Ordering::SeqCst);
             }
         }
-        if *op == Operation::Processes && self.fail_process_list.load(Ordering::SeqCst) {
+        if matches!(op, Operation::Processes | Operation::ProcessTree) && self.fail_process_list.load(Ordering::SeqCst) {
             return Err(io::Error::other("synthetic process observation failure"));
         }
         let main = "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT";
         let text = match op {
+            Operation::ProcessTree if self.running.load(Ordering::SeqCst) => format!("77 1 {main}\n"),
             Operation::Processes if self.running.load(Ordering::SeqCst) => format!("77 {main}\n"),
             Operation::CommandForPid(77) if self.running.load(Ordering::SeqCst) => main.into(),
             Operation::IsAppRunning => self.running.load(Ordering::SeqCst).to_string(),
@@ -91,11 +92,7 @@ impl Runner for FakeRunner {
         })
     }
     fn signal_kill(&self, pid: u32) -> io::Result<()> {
-        assert_eq!(pid, 77);
-        if !self.refuse_stop.load(Ordering::SeqCst) {
-            self.running.store(false, Ordering::SeqCst);
-        }
-        Ok(())
+        panic!("Manager must never signal PID {pid}")
     }
     fn exists(&self, path: &Path) -> bool {
         path == Path::new("/Applications/ChatGPT.app")
@@ -325,6 +322,22 @@ fn failed_quiet_window_keeps_config_and_does_not_relaunch() {
         .unwrap()
         .iter()
         .any(|c| matches!(c, Operation::OpenBundle(_))));
+}
+
+#[test]
+fn all_refused_desktop_quit_never_dispatches_writes_or_relaunches() {
+    let f = Fixture::new(BAD);
+    f.runner.running.store(true, Ordering::SeqCst);
+    f.runner.refuse_stop.store(true, Ordering::SeqCst);
+    let reviewed = preview(&f.ctx, "all").unwrap();
+    let error = f.apply(reviewed).unwrap_err();
+    assert!(error.contains("CODEX_QUIT_BLOCKED"), "{error}");
+    let calls = f.runner.calls.lock().unwrap();
+    assert_eq!(calls.iter().filter(|op| **op == Operation::QuitApp).count(), 1);
+    assert!(!calls.iter().any(|op| matches!(op, Operation::OpenBundle(_))));
+    assert!(f.runner.running.load(Ordering::SeqCst));
+    assert_eq!(fs::read(f.ctx.config()).unwrap(), BAD.as_bytes());
+    assert!(!router_intent::path(&f.ctx).exists());
 }
 
 #[test]
@@ -1667,4 +1680,40 @@ fn router_postcondition_counts_one_thread_deviation_once() {
     let item = postcondition(&f);
     assert_eq!((item.status.as_str(), item.label.as_str()), ("warning", "路由目标态存在 1 项偏差"), "{}", item.detail);
     assert_eq!(item.detail.matches("thread provider convergence").count(), 1, "{}", item.detail);
+}
+
+#[test]
+fn ordinary_preview_only_scans_once_and_rejects_same_size_manifest_rewrite() {
+    let f = Fixture::new("model_provider='openai'\n");
+    let relay = f.ctx.home.join("codexmate/relay");
+    let path = relay.join("thread-router-migrations/current.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, b"{ }").unwrap();
+    fs::write(
+        relay.join("relay-state-cache.json"),
+        br#"{"entries":[{"model":"aimami_relay_deleted"}]}"#,
+    )
+    .unwrap();
+    inspect::take_scan_count();
+    let reviewed = preview(&f.ctx, "all").unwrap();
+    assert_eq!(inspect::take_scan_count(), 1);
+    let before = fs::metadata(&path).unwrap();
+    fs::write(&path, b"{} ").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(before.modified().unwrap())
+        .unwrap();
+    assert!(f.apply(reviewed).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"{} ");
+    let result = f.apply(preview(&f.ctx, "all").unwrap()).unwrap();
+    assert!(!path.exists());
+    assert!(result
+        .report
+        .items
+        .iter()
+        .filter(|i| i.id.starts_with("residual_"))
+        .all(|i| i.status == "ok"));
+    assert!(result.fixed_ids.iter().any(|id| id == "residual_manifest"));
 }

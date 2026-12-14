@@ -257,7 +257,7 @@ pub fn check_db_orphan_providers(
 /// Resolve only representation and metadata. The native diagnostic does not decompress/read rollout content here.
 /// 0x1008b01e8..0x1008b06c0: prefer plain JSONL even when given a .jsonl.zst path;
 /// try .jsonl.zst only on NotFound, and stop on any other IO error/non-file.
-pub fn resolve_rollout(path: &std::path::Path) -> std::io::Result<Option<PathBuf>> {
+pub fn rollout_candidates(path: &std::path::Path) -> Vec<PathBuf> {
     let plain = if path.to_string_lossy().ends_with(".jsonl.zst") {
         path.with_extension("")
     } else {
@@ -274,7 +274,10 @@ pub fn resolve_rollout(path: &std::path::Path) -> std::io::Result<Option<PathBuf
         candidates.push(plain.with_extension("jsonl.zst"));
         candidates.push(plain.with_extension("json.zst"));
     }
-    for p in candidates {
+    candidates
+}
+pub fn resolve_rollout(path: &std::path::Path) -> std::io::Result<Option<PathBuf>> {
+    for p in rollout_candidates(path) {
         match std::fs::metadata(&p) {
             Ok(m) if m.is_file() => return Ok(Some(p)),
             Ok(_) => {
@@ -613,7 +616,7 @@ pub fn diagnostic_valid_provider_ids_from_sources(
 /// The shared observation keeps only identity fields of the first session_meta, so its
 /// precomputed instruction verdict is used instead of re-reading the trimmed value.
 fn first_session_instruction_issue(path: &std::path::Path) -> Option<repair::SessionInstructionIssue> {
-    if let Some(observed) = observation::read(path) {
+    if let Some(observed) = observation::read_for_repair(path) {
         let observed = observed.ok()?;
         observed.first_meta.as_ref()?;
         return Some(observed.instruction_issue);
@@ -621,7 +624,7 @@ fn first_session_instruction_issue(path: &std::path::Path) -> Option<repair::Ses
     first_session_meta(path).map(|meta| repair::session_meta_instruction_issue_value(&meta))
 }
 fn first_session_meta(path: &std::path::Path) -> Option<serde_json::Value> {
-    if let Some(observed) = observation::read(path) {
+    if let Some(observed) = observation::read_for_repair(path) {
         return observed.ok()?.first_meta.clone();
     }
     use std::io::{BufRead, BufReader};

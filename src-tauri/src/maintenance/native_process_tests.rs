@@ -61,12 +61,18 @@ impl Drop for Fake {
 impl Runner for Fake {
     fn output(&self, op: &Operation) -> io::Result<CommandOutput> {
         match op {
-            Operation::Processes => Self::out(
+            Operation::Processes | Operation::ProcessTree => Self::out(
                 true,
                 self.entries
                     .borrow()
                     .iter()
-                    .map(|(p, c)| format!("{p} {c}"))
+                    .map(|(p, c)| {
+                        if *op == Operation::ProcessTree {
+                            format!("{p} 1 {c}")
+                        } else {
+                            format!("{p} {c}")
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join("\n"),
             ),

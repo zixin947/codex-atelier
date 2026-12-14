@@ -56,8 +56,9 @@ struct Fake {
     files: BTreeMap<PathBuf, String>,
     dirs: BTreeMap<PathBuf, Vec<PathBuf>>,
     holders: BTreeMap<u32, String>,
-    signal_fails: Cell<bool>,
-    signal_removes: Cell<bool>,
+    parents: BTreeMap<u32, u32>,
+    held_path: Option<PathBuf>,
+    quit_removes: Cell<bool>,
     ps_fails: Cell<bool>,
     quit_fails: Cell<bool>,
     open_fails_at: Cell<usize>,
@@ -70,9 +71,25 @@ impl Fake {
     fn with_processes(text: &str) -> Self {
         Self {
             frames: RefCell::new(vec![(Duration::ZERO, text.into())]),
-            signal_removes: Cell::new(true),
             ..Self::default()
         }
+    }
+    fn hold(&mut self, pid: u32, path: PathBuf) {
+        self.files.insert(path.clone(), String::new());
+        self.held_path = Some(path);
+        self.holders.insert(pid, "/usr/local/bin/codex".into());
+    }
+    fn with_desktop() -> Self {
+        let mut f = Self::with_processes("111 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT");
+        f.install_bundle();
+        f
+    }
+    fn quit_count(&self) -> usize {
+        self.calls
+            .borrow()
+            .iter()
+            .filter(|op| **op == Operation::QuitApp)
+            .count()
     }
     fn processes(&self) -> String {
         self.frames
@@ -105,6 +122,23 @@ impl Runner for Fake {
     fn output(&self, op: &Operation) -> io::Result<CommandOutput> {
         self.calls.borrow_mut().push(op.clone());
         match op {
+            Operation::ProcessTree => {
+                let table = self
+                    .processes()
+                    .lines()
+                    .filter_map(|l| l.split_once(' '))
+                    .map(|(pid, exe)| {
+                        let parent = self
+                            .parents
+                            .get(&pid.parse::<u32>().unwrap())
+                            .copied()
+                            .unwrap_or(1);
+                        format!("{pid} {parent} {exe}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Self::output_text(!self.ps_fails.get(), table)
+            }
             Operation::Processes => {
                 let mut p = self.processes();
                 if self
@@ -136,12 +170,41 @@ impl Runner for Fake {
                 .into(),
             ),
             Operation::IsAppRunning => Self::output_text(true, "false".into()),
-            Operation::QuitApp => Self::output_text(!self.quit_fails.get(), String::new()),
+            Operation::QuitApp => {
+                if self.quit_removes.get() && !self.quit_fails.get() {
+                    let remaining = self
+                        .processes()
+                        .lines()
+                        .filter(|line| !line.contains("/ChatGPT.app/Contents/"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    self.frames.borrow_mut().push((self.time.get(), remaining));
+                }
+                Self::output_text(!self.quit_fails.get(), String::new())
+            }
             Operation::OpenBundle(_) => {
                 self.open_count.set(self.open_count.get() + 1);
                 Self::output_text(
                     self.open_fails_at.get() != self.open_count.get(),
                     String::new(),
+                )
+            }
+            Operation::DbHolders(paths) if self.held_path.is_some() => {
+                let found = self
+                    .held_path
+                    .as_ref()
+                    .is_some_and(|path| paths.contains(path));
+                Self::output_text(
+                    true,
+                    if found {
+                        self.holders
+                            .keys()
+                            .map(u32::to_string)
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    } else {
+                        String::new()
+                    },
                 )
             }
             Operation::DbHolders(_) => Self::output_text(
@@ -156,25 +219,7 @@ impl Runner for Fake {
     }
     fn signal_kill(&self, pid: u32) -> io::Result<()> {
         self.killed.borrow_mut().push(pid);
-        if self.signal_fails.get() {
-            return Err(io::Error::from_raw_os_error(1));
-        }
-        if self.signal_removes.get() {
-            let text = self
-                .processes()
-                .lines()
-                .filter(|l| {
-                    l.trim()
-                        .split_whitespace()
-                        .next()
-                        .and_then(|s| s.parse::<u32>().ok())
-                        != Some(pid)
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            self.frames.borrow_mut().push((self.time.get(), text));
-        }
-        Ok(())
+        panic!("graceful shutdown attempted to signal PID {pid}")
     }
     fn exists(&self, p: &Path) -> bool {
         self.files.contains_key(p)
@@ -384,13 +429,20 @@ fn force_policy_kills_external_cli_but_protects_ide() {
     let preview = preview_stop(&f, &ctx(), ProcessPolicy::ForceCloseAll).unwrap();
     assert_eq!(preview.targets, vec![p(111)]);
     assert_eq!(preview.external_cli.len(), 2);
-    let report = force_close_all(&f, &ctx()).unwrap();
-    assert_eq!(report.processes, vec![p(111)]);
-    assert_eq!(*f.killed.borrow(), vec![111]);
+    let error = force_close_all(&f, &ctx()).unwrap_err();
+    assert!(matches!(error, ProcessError::QuietTimeout {
+        kind: QuietTimeoutKind::OrphanWriter, writers, ..
+    } if writers == vec![p(111)]));
+    assert_eq!(f.quit_count(), 0);
+    assert!(f.killed.borrow().is_empty());
+    assert_eq!(f.processes().lines().count(), 3);
 }
 #[test]
 fn transition_rejects_external_before_quit_or_signal() {
-    let f = Fake::with_processes("111 codex");
+    let mut f = Fake::with_processes(
+        "111 /usr/local/bin/codex\n112 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT",
+    );
+    f.hold(111, ctx().codex_home.join("state_5.sqlite"));
     assert!(matches!(
         prepare_transition(&f, &ctx(), Duration::ZERO, ProcessPolicy::DesktopTransition),
         Err(ProcessError::ExternalWriters(_))
@@ -402,27 +454,49 @@ fn transition_rejects_external_before_quit_or_signal() {
 fn transition_filter_is_chatgpt_path_only() {
     let mut f=Fake::with_processes("111 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT\n112 /Applications/Codex.app/Contents/MacOS/Codex");
     f.install_bundle();
+    assert_eq!(
+        preview_stop(&f, &ctx(), ProcessPolicy::DesktopTransition)
+            .unwrap()
+            .targets
+            .iter()
+            .map(|p| p.pid)
+            .collect::<Vec<_>>(),
+        vec![111]
+    );
+    f.quit_removes.set(true);
     prepare_transition(&f, &ctx(), Duration::ZERO, ProcessPolicy::DesktopTransition).unwrap();
-    assert_eq!(*f.killed.borrow(), vec![111]);
+    assert_eq!(f.quit_count(), 1);
+    assert!(f.killed.borrow().is_empty());
+    assert_eq!(
+        f.processes(),
+        "112 /Applications/Codex.app/Contents/MacOS/Codex"
+    );
 }
 #[test]
 fn signal_errors_attempt_all_targets_and_timeout_retries() {
     let f = Fake::with_processes("111 codex\n112 codex-nightly");
-    f.signal_fails.set(true);
     let e = force_kill_targets(&f, &[p(111), p(112)]).unwrap_err();
     assert!(e.to_string().contains("111"));
     assert!(e.to_string().contains("112"));
-    assert_eq!(*f.killed.borrow(), vec![111, 112]);
-    f.killed.borrow_mut().clear();
+    assert!(f.killed.borrow().is_empty());
     assert!(matches!(
         kill_codex_targets_until_clear(&f, &ctx()),
-        Err(ProcessError::ForceKillTimeout {
-            last_signal_error: Some(_),
-            ..
-        })
+        Err(ProcessError::QuietTimeout {
+            kind: QuietTimeoutKind::OrphanWriter, writers, last_signal_error: None,
+        }) if writers.iter().map(|p| p.pid).collect::<Vec<_>>() == vec![111, 112]
     ));
     assert_eq!(f.time.get(), Duration::from_secs(3));
-    assert_eq!(f.killed.borrow().len(), 20);
+    // Ten 300 ms retries of both PIDs plus the observation at the deadline.
+    assert_eq!(
+        f.calls
+            .borrow()
+            .iter()
+            .filter(|op| **op == Operation::Processes)
+            .count(),
+        11
+    );
+    assert_eq!(f.quit_count(), 0);
+    assert!(f.killed.borrow().is_empty());
 }
 #[test]
 fn ps_failure_propagates_without_signal() {
@@ -477,8 +551,7 @@ fn quiet_requires_700ms_continuously_empty() {
 }
 #[test]
 fn quiet_success_does_not_repeat_signal_to_persistent_generation() {
-    let f = Fake::with_processes("111 codex");
-    f.signal_removes.set(false);
+    let f = Fake::with_desktop();
     assert!(matches!(
         enforce_quiet_window(
             &f,
@@ -489,12 +562,13 @@ fn quiet_success_does_not_repeat_signal_to_persistent_generation() {
         ),
         Err(ProcessError::QuietTimeout { .. })
     ));
-    assert_eq!(*f.killed.borrow(), vec![111]);
+    assert!(f.killed.borrow().is_empty());
+    assert_eq!(f.quit_count(), 1);
 }
 #[test]
 fn quiet_retries_three_failed_signals() {
-    let f = Fake::with_processes("111 codex");
-    f.signal_fails.set(true);
+    let f = Fake::with_desktop();
+    f.quit_fails.set(true);
     assert!(matches!(
         enforce_quiet_window(
             &f,
@@ -508,16 +582,19 @@ fn quiet_retries_three_failed_signals() {
             ..
         })
     ));
-    assert_eq!(*f.killed.borrow(), vec![111, 111, 111]);
+    assert!(f.killed.borrow().is_empty());
+    assert_eq!(f.quit_count(), 3);
     assert_eq!(f.time.get(), Duration::from_millis(160));
 }
 #[test]
 fn quiet_new_generation_after_empty_counts_respawn() {
-    let f = Fake::default();
-    f.signal_removes.set(true);
-    f.frames
-        .borrow_mut()
-        .push((Duration::from_millis(320), "112 codex".into()));
+    let mut f = Fake::default();
+    f.install_bundle();
+    f.quit_removes.set(true);
+    f.frames.borrow_mut().push((
+        Duration::from_millis(320),
+        "112 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT".into(),
+    ));
     assert_eq!(
         enforce_quiet_window(
             &f,
@@ -529,7 +606,8 @@ fn quiet_new_generation_after_empty_counts_respawn() {
         .unwrap(),
         1
     );
-    assert_eq!(*f.killed.borrow(), vec![112]);
+    assert!(f.killed.borrow().is_empty());
+    assert_eq!(f.quit_count(), 1);
     assert_eq!(f.time.get(), Duration::from_millis(1120));
 }
 #[test]
@@ -574,6 +652,9 @@ fn launch_timeout_and_second_activation_error_propagate() {
 #[test]
 fn not_running_skips_grace_period_and_quit() {
     let f = Fake::with_processes("111 codex-nightly");
+    f.frames
+        .borrow_mut()
+        .push((Duration::from_millis(300), String::new()));
     prepare_transition(
         &f,
         &ctx(),
@@ -581,7 +662,8 @@ fn not_running_skips_grace_period_and_quit() {
         ProcessPolicy::ForceCloseAll,
     )
     .unwrap();
-    assert_eq!(f.time.get(), Duration::from_millis(300));
+    assert_eq!(f.time.get(), Duration::ZERO);
+    assert!(f.killed.borrow().is_empty());
     assert!(!f.calls.borrow().contains(&Operation::QuitApp));
 }
 #[test]
@@ -589,21 +671,28 @@ fn graceful_quit_failure_is_ignored_before_policy_force_fallback() {
     let mut f = Fake::with_processes("111 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT");
     f.install_bundle();
     f.quit_fails.set(true);
-    prepare_transition(
+    let error = prepare_transition(
         &f,
         &ctx(),
         Duration::from_millis(200),
         ProcessPolicy::DesktopTransition,
     )
-    .unwrap();
-    assert!(f.calls.borrow().contains(&Operation::QuitApp));
-    assert_eq!(*f.killed.borrow(), vec![111]);
-    assert_eq!(f.time.get(), Duration::from_millis(500));
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        ProcessError::Command {
+            operation: "osascript quit",
+            ..
+        }
+    ));
+    assert_eq!(f.quit_count(), 1);
+    assert!(f.killed.borrow().is_empty());
+    assert_eq!(f.time.get(), Duration::ZERO);
+    assert!(f.processes().starts_with("111 "));
 }
 #[test]
 fn background_fence_counts_respawn_and_never_rekills_successful_generation() {
-    let f = Fake::with_processes("111 codex");
-    f.signal_removes.set(false);
+    let f = Fake::with_desktop();
     let mut poller = FencePoller::default();
     assert_eq!(
         poller
@@ -618,13 +707,14 @@ fn background_fence_counts_respawn_and_never_rekills_successful_generation() {
             .unwrap(),
         Generation::Persistent
     );
-    assert_eq!(*f.killed.borrow(), vec![111]);
+    assert!(f.killed.borrow().is_empty());
+    assert_eq!(f.quit_count(), 1);
     assert!(!poller.tainted());
 }
 #[test]
 fn background_fence_marks_any_failed_poll_and_stops_retrying_generation_after_three_failures() {
-    let f = Fake::with_processes("111 codex");
-    f.signal_fails.set(true);
+    let f = Fake::with_desktop();
+    f.quit_fails.set(true);
     let mut poller = FencePoller::default();
     for _ in 0..3 {
         assert!(poller
@@ -638,7 +728,8 @@ fn background_fence_marks_any_failed_poll_and_stops_retrying_generation_after_th
             .unwrap(),
         Generation::Persistent
     );
-    assert_eq!(f.killed.borrow().len(), 3);
+    assert!(f.killed.borrow().is_empty());
+    assert_eq!(f.quit_count(), 3);
     f.ps_fails.set(true);
     assert!(poller
         .poll(&f, &ctx(), ProcessPolicy::ForceCloseAll)
@@ -703,6 +794,9 @@ fn strict_fence_rejects_and_best_effort_preserves_taint() {
     let f = std::sync::Arc::new(LockedFake(std::sync::Mutex::new(Fake::with_processes(
         "111 codex",
     ))));
+    f.0.lock()
+        .unwrap()
+        .hold(111, ctx().codex_home.join("state_5.sqlite-shm"));
     assert!(matches!(
         CodexTransitionFence::acquire(
             f.clone(),
@@ -713,6 +807,19 @@ fn strict_fence_rejects_and_best_effort_preserves_taint() {
         ),
         Err(ProcessError::ExternalWriters(_))
     ));
+    assert!(matches!(
+        CodexTransitionFence::acquire(
+            f.clone(),
+            ctx(),
+            Duration::ZERO,
+            FenceMode::BestEffort,
+            ProcessPolicy::DesktopTransition
+        ),
+        Err(ProcessError::ExternalWriters(_))
+    ));
+    // A transient failed ps still exercises the original best-effort taint path.
+    f.0.lock().unwrap().holders.clear();
+    f.0.lock().unwrap().ps_fails.set(true);
     let fence = CodexTransitionFence::acquire(
         f.clone(),
         ctx(),
@@ -799,16 +906,12 @@ fn quiet_timeout_distinguishes_empty_quit_blocked_and_orphan() {
             ..
         })
     ));
-    let f = Fake::with_processes("111 codex");
-    f.signal_removes.set(false);
+    let mut f =
+        Fake::with_processes("112 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT\n111 codex");
+    f.parents.insert(111, 112);
+    f.quit_removes.set(true);
     assert!(matches!(
-        enforce_quiet_window(
-            &f,
-            &ctx(),
-            Duration::ZERO,
-            false,
-            ProcessPolicy::ForceCloseAll
-        ),
+        prepare_transition(&f, &ctx(), Duration::ZERO, ProcessPolicy::ForceCloseAll),
         Err(ProcessError::QuietTimeout {
             kind: QuietTimeoutKind::OrphanWriter,
             ..
@@ -816,7 +919,6 @@ fn quiet_timeout_distinguishes_empty_quit_blocked_and_orphan() {
     ));
     let mut f = Fake::with_processes("111 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT");
     f.install_bundle();
-    f.signal_removes.set(false);
     assert!(matches!(
         enforce_quiet_window(
             &f,
@@ -878,4 +980,222 @@ fn invalid_bundle_main_and_first_open_failure_never_claim_started() {
     ));
     assert!(!f.calls.borrow().contains(&Operation::Processes));
     assert_eq!(f.open_count.get(), 1);
+}
+
+#[test]
+fn refused_quit_stops_both_policies_at_the_grace_deadline_without_any_signal() {
+    for policy in [
+        ProcessPolicy::ForceCloseAll,
+        ProcessPolicy::DesktopTransition,
+    ] {
+        let f = Fake::with_desktop();
+        let error = prepare_transition(&f, &ctx(), Duration::from_secs(5), policy).unwrap_err();
+        assert!(error.to_string().contains("CODEX_QUIT_BLOCKED"));
+        assert!(matches!(error, ProcessError::QuietTimeout {
+            kind: QuietTimeoutKind::QuitBlocked, writers, ..
+        } if writers.len() == 1 && writers[0].pid == 111));
+        assert_eq!(f.time.get(), Duration::from_secs(5));
+        assert_eq!(f.quit_count(), 1);
+        assert!(f.killed.borrow().is_empty());
+        assert_eq!(f.open_count.get(), 0);
+        assert!(f.processes().starts_with("111 "));
+    }
+}
+
+#[test]
+fn final_sweep_refuses_a_persistent_desktop_respawn_without_signals() {
+    for policy in [
+        ProcessPolicy::ForceCloseAll,
+        ProcessPolicy::DesktopTransition,
+    ] {
+        let mut fake = Fake::default();
+        fake.install_bundle();
+        let f = std::sync::Arc::new(LockedFake(std::sync::Mutex::new(fake)));
+        let fence = CodexTransitionFence::acquire(
+            f.clone(),
+            ctx(),
+            Duration::from_secs(5),
+            FenceMode::Strict,
+            policy,
+        )
+        .unwrap();
+        f.0.lock().unwrap().frames.borrow_mut().push((
+            Duration::ZERO,
+            "113 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT".into(),
+        ));
+        assert!(matches!(fence.finish(), Err(ProcessError::QuietTimeout {
+            kind: QuietTimeoutKind::QuitBlocked, writers, ..
+        }) if writers.len() == 1 && writers[0].pid == 113));
+        let fake = f.0.lock().unwrap();
+        assert!(fake.quit_count() >= 1);
+        assert!(fake.killed.borrow().is_empty());
+        assert!(fake.processes().starts_with("113 "));
+    }
+}
+
+#[test]
+fn best_effort_cannot_turn_a_refused_desktop_quit_into_a_write_window() {
+    let f = std::sync::Arc::new(LockedFake(std::sync::Mutex::new(Fake::with_desktop())));
+    assert!(matches!(
+        CodexTransitionFence::acquire(
+            f.clone(),
+            ctx(),
+            Duration::from_secs(5),
+            FenceMode::BestEffort,
+            ProcessPolicy::DesktopTransition,
+        ),
+        Err(ProcessError::QuietTimeout {
+            kind: QuietTimeoutKind::QuitBlocked,
+            ..
+        })
+    ));
+    let fake = f.0.lock().unwrap();
+    assert_eq!(fake.quit_count(), 1);
+    assert!(fake.killed.borrow().is_empty());
+}
+
+#[test]
+fn only_desktop_descendants_are_quit_and_foreign_homes_never_delay_repair() {
+    let mut f = Fake::with_processes("3 /other/worker\n9 /Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl\n2 /Applications/ChatGPT.app/Contents/Resources/codex\n1 /usr/bin/launchd\n8 /bin/codex\n11 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT");
+    f.parents.extend([(3, 2), (2, 11), (9, 8)]);
+    f.hold(8, PathBuf::from("/synthetic/other/state_5.sqlite"));
+    f.files
+        .insert(ctx().codex_home.join("state_5.sqlite"), String::new());
+    let preview = preview_repair_stop(&f, &ctx()).unwrap();
+    assert_eq!(
+        preview.targets.iter().map(|p| p.pid).collect::<Vec<_>>(),
+        vec![2, 3, 11]
+    );
+    assert!(preview.external_holders.is_empty());
+    f.frames.borrow_mut().push((
+        Duration::ZERO,
+        "8 /bin/codex\n9 /Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl"
+            .into(),
+    ));
+    prepare_transition(
+        &f,
+        &ctx(),
+        Duration::from_secs(5),
+        ProcessPolicy::ForceCloseAll,
+    )
+    .unwrap();
+    require_repair_quiet(&f, &ctx()).unwrap();
+    assert_eq!(f.now(), Duration::ZERO);
+    assert_eq!(f.quit_count(), 0);
+    assert!(f.killed.borrow().is_empty());
+    assert!(f.calls.borrow().iter().any(|op| matches!(op,Operation::DbHolders(paths) if paths == &[ctx().codex_home.join("state_5.sqlite")])));
+}
+
+#[test]
+fn new_holder_in_window_aborts_with_pid_and_executable_for_all_three_files() {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut f = Fake::with_processes("77 /home/Some Path/codex");
+        let mut poller = FencePoller::default();
+        let policy = ProcessPolicy::ForceCloseAll;
+        assert_eq!(poller.poll(&f, &ctx(), policy).unwrap(), Generation::Empty);
+        f.hold(77, ctx().codex_home.join(format!("state_5.sqlite{suffix}")));
+        for error in [
+            poller.poll(&f, &ctx(), policy).unwrap_err(),
+            require_repair_quiet(&f, &ctx()).unwrap_err(),
+            prepare_transition(&f, &ctx(), Duration::from_secs(5), policy).unwrap_err(),
+        ] {
+            assert!(matches!(error, ProcessError::ExternalWriters(_)));
+            assert!(error.to_string().contains("PID 77 /home/Some Path/codex"));
+        }
+        assert!(poller.tainted());
+        assert_eq!(f.quit_count(), 0);
+        assert!(f.killed.borrow().is_empty());
+        assert_eq!(f.now(), Duration::ZERO);
+    }
+}
+
+#[test]
+fn transient_target_holder_in_background_is_fatal_even_after_release() {
+    let f = std::sync::Arc::new(LockedFake(std::sync::Mutex::new(Fake::with_processes(
+        "45 /cli/codex",
+    ))));
+    let fence = CodexTransitionFence::acquire(
+        f.clone(),
+        ctx(),
+        Duration::ZERO,
+        FenceMode::Strict,
+        ProcessPolicy::DesktopTransition,
+    )
+    .unwrap();
+    fence.during_repair(|| {
+        check_repair_fence().unwrap();
+        f.0.lock()
+            .unwrap()
+            .hold(45, ctx().codex_home.join("state_5.sqlite-wal"));
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while check_repair_fence().is_ok() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        f.0.lock().unwrap().holders.clear();
+        assert!(matches!(
+            check_repair_fence(),
+            Err(ProcessError::ExternalWriters(_))
+        ));
+    });
+    assert!(matches!(fence.finish(),Err(ProcessError::ExternalWriters(p)) if p[0].pid==45));
+    check_repair_fence().unwrap();
+    assert_eq!(f.0.lock().unwrap().quit_count(), 0);
+}
+#[test]
+fn final_sweep_cannot_bless_a_new_external_holder() {
+    let f = std::sync::Arc::new(LockedFake(std::sync::Mutex::new(Fake::with_processes(
+        "78 /tools/app-server",
+    ))));
+    let fence = CodexTransitionFence::acquire(
+        f.clone(),
+        ctx(),
+        Duration::ZERO,
+        FenceMode::BestEffort,
+        ProcessPolicy::ForceCloseAll,
+    )
+    .unwrap();
+    f.0.lock()
+        .unwrap()
+        .hold(78, ctx().codex_home.join("state_5.sqlite"));
+    assert!(matches!(fence.finish(),Err(ProcessError::ExternalWriters(p)) if p[0].pid==78));
+    assert_eq!(f.0.lock().unwrap().quit_count(), 0);
+}
+
+#[test]
+fn measured_quit_deadline_waits_only_for_the_tree_and_never_signals() {
+    assert_eq!(DESKTOP_QUIT_TIMEOUT, Duration::from_secs(10));
+    for policy in [
+        ProcessPolicy::ForceCloseAll,
+        ProcessPolicy::DesktopTransition,
+    ] {
+        for (exit_ms, expected_ms, success) in [
+            (6100, 6100, true),
+            (10000, 10000, true),
+            (10100, 10000, false),
+        ] {
+            let mut f = Fake::with_desktop();
+            f.parents.insert(112, 111);
+            f.frames.borrow_mut().extend([
+                (
+                    Duration::ZERO,
+                    "111 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT\n112 /helper".into(),
+                ),
+                (Duration::from_millis(5700), "112 /helper".into()),
+                (Duration::from_millis(exit_ms), String::new()),
+            ]);
+            let result = prepare_transition(&f, &ctx(), DESKTOP_QUIT_TIMEOUT, policy);
+            if success {
+                result.unwrap();
+                require_repair_quiet(&f, &ctx()).unwrap();
+            } else {
+                assert!(
+                    matches!(result, Err(ProcessError::QuietTimeout { writers, .. }) if writers.len() == 1 && writers[0].pid == 112)
+                );
+            }
+            assert_eq!(f.now(), Duration::from_millis(expected_ms));
+            assert_eq!(f.quit_count(), 1);
+            assert!(f.killed.borrow().is_empty());
+        }
+    }
 }

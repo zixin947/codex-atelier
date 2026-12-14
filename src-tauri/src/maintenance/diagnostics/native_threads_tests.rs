@@ -1205,3 +1205,102 @@ fn reused_hashes_still_see_a_same_size_rewrite_with_restored_mtime() {
         "线程数据库、WAL或历史依赖已被外部更新，请重新预览"
     );
 }
+
+#[test]
+fn reviewed_batch_reuses_all_three_plans_and_rejects_restored_mtime_history() {
+    let f = Fixture::new(false);
+    let path = f.ctx.home.join("sessions/a.jsonl");
+    write_rows(&path, &[meta("a", "aimai1", "x")]);
+    f.insert("a", "aimai1", "sessions/a.jsonl", "x");
+    // Missing history is a known negative input, not an incomplete observation.
+    f.insert("missing", "openai", "sessions/missing.jsonl", "x");
+    let ids = [
+        "thread_missing_rollouts",
+        "thread_provider_consistency",
+        "thread_poisoned_instructions",
+        "legacy_migrated_threads",
+    ]
+    .map(String::from);
+    let plans = adapter::prepare_sequence(&f.ctx, &ids, &f.backup()).unwrap();
+    adapter::PLAN_BUILDS.set(0);
+    adapter::validate_sequence(&f.ctx, &plans).unwrap();
+    assert_eq!(adapter::PLAN_BUILDS.get(), 0);
+    let before = fs::metadata(&path).unwrap();
+    write_rows(&path, &[meta("a", "openai", "x")]);
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(before.modified().unwrap())
+        .unwrap();
+    assert_eq!(before.len(), fs::metadata(&path).unwrap().len());
+    for plan in &plans {
+        let err = adapter::validate_sequence(&f.ctx, std::slice::from_ref(plan)).unwrap_err();
+        assert!(err.contains("外部更新"), "{err}");
+    }
+    assert!(!f.backup().exists());
+}
+
+#[test]
+fn new_backup_and_migration_snapshot_invalidate_the_original_candidate_set() {
+    let f = Fixture::new(false);
+    f.insert("a", "openai", "sessions/a.jsonl", "x");
+    let plans = adapter::prepare_sequence(&f.ctx, &["thread_missing_rollouts".into()], &f.backup())
+        .unwrap();
+    write_rows(
+        &f.ctx.home.join("codexmate/backups/a.jsonl"),
+        &[meta("a", "openai", "x")],
+    );
+    assert!(adapter::validate_sequence(&f.ctx, &plans)
+        .unwrap_err()
+        .contains("范围已变化"));
+    write_rows(
+        &f.ctx.home.join("sessions/a.jsonl"),
+        &[meta("a", "openai", "x")],
+    );
+    let plans = adapter::prepare_sequence(
+        &f.ctx,
+        &["thread_poisoned_instructions".into()],
+        &f.backup(),
+    )
+    .unwrap();
+    let root = f
+        .ctx
+        .home
+        .join("codexmate/relay/thread-router-migrations/history");
+    fs::create_dir_all(&root).unwrap();
+    let mut dirty = meta("stored", "openai", "x");
+    dirty["payload"]["base_instructions"]["text"] = json!("");
+    let bytes = serde_json::to_vec(&json!({"entries":[{"meta":dirty.to_string()}]})).unwrap();
+    fs::write(root.join("new.json"), &bytes).unwrap();
+    assert!(adapter::validate_sequence(&f.ctx, &plans)
+        .unwrap_err()
+        .contains("范围已变化"));
+    assert_eq!(fs::read(root.join("new.json")).unwrap(), bytes);
+    assert!(!f.backup().exists());
+}
+
+#[test]
+fn dispatch_reuses_validated_plan_but_reads_real_bytes_despite_a_warm_hash() {
+    let f = Fixture::new(true);
+    let path = f.ctx.home.join("sessions/a.jsonl");
+    write_rows(&path, &[meta("a", "openai", "x")]);
+    f.insert("a", "openai", "sessions/a.jsonl", "x");
+    let id = "thread_provider_consistency";
+    let plans = adapter::prepare_sequence(&f.ctx, &[id.into()], &f.backup()).unwrap();
+    let mut session = adapter::begin_reviewed(&f.ctx, &plans, &Default::default()).unwrap();
+    adapter::PLAN_BUILDS.set(0);
+    let outcome = adapter::apply_item_with_hook(&f.ctx, &mut session, id, || {
+        let m = fs::metadata(&path).unwrap();
+        repair::remember_hash(&path, repair::stat_key(&m), m.len(), "would fail if reused");
+    })
+    .unwrap();
+    assert!(outcome.success, "{}", outcome.detail);
+    assert_eq!(adapter::PLAN_BUILDS.get(), 0);
+    let m = fs::metadata(&path).unwrap();
+    assert_ne!(
+        repair::reused_hash(&path, &m).unwrap().1,
+        "would fail if reused"
+    );
+    assert_eq!(rows(&path)[0]["payload"]["model_provider"], "aimai1");
+}

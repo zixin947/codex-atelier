@@ -641,3 +641,75 @@ fn fallback_also_reaches_the_latest_thread_settings_fields_it_already_has() {
     assert_eq!((t["model_provider_id"].as_str(), t["model"].as_str(), t["reasoning_effort"].as_str()), (Some("openai"), Some("gpt-default"), Some("medium")));
     assert_eq!(t.as_object().unwrap().len(), 3, "不得新增字段");
 }
+
+#[test]
+fn selection_reuses_history_hash_but_certification_reopens_the_written_file() {
+    let f = Fixture::new();
+    let path = f.row(
+        "a",
+        "aimami_relay_deleted",
+        "aimami_relay_deleted",
+        "gpt-known",
+    );
+    let selection = select(&f.ctx).unwrap();
+    let before = fs::metadata(&path).unwrap();
+    let cached = super::super::repair::reused_hash(&path, &before).unwrap();
+    assert_eq!(
+        cached.1,
+        selection.dependencies[&path].as_ref().unwrap().sha256
+    );
+    let changed = fs::read_to_string(&path).unwrap().replace("exact", "other");
+    fs::write(&path, changed).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(before.modified().unwrap())
+        .unwrap();
+    assert_eq!(before.len(), fs::metadata(&path).unwrap().len());
+    assert!(validate(&f.ctx, &selection).unwrap_err().contains("变化"));
+    let plan = prepare_with_catalog(&f.ctx, &official()).unwrap();
+    let file = &plan.files[0];
+    fs::write(&path, &file.after).unwrap();
+    let written = fs::metadata(&path).unwrap();
+    super::super::repair::remember_hash(
+        &path,
+        super::super::repair::stat_key(&written),
+        written.len(),
+        "wrong",
+    );
+    certify_effects(&f.ctx, &plan, &BTreeMap::new(), true).unwrap();
+    let expected = format!("{:x}", Sha256::digest(&file.after));
+    assert_eq!(
+        super::super::repair::reused_hash(&path, &written)
+            .unwrap()
+            .1,
+        expected
+    );
+}
+
+#[test]
+fn projection_row_reuse_preserves_typed_ordered_bytes_and_trigger_effects() {
+    let c = rusqlite::Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "CREATE TABLE threads(id INTEGER, archived INTEGER);
+        INSERT INTO threads VALUES(1,0),(2,0);
+        CREATE TABLE extra(a,b,c,d);
+        INSERT INTO extra VALUES('a',x'61',NULL,3.5),('a',x'61',NULL,3.5);
+        CREATE TRIGGER side_effect AFTER UPDATE ON threads BEGIN UPDATE extra SET a=b,b=a; END;",
+    )
+    .unwrap();
+    let mut rows = ProjectionRows::default();
+    let mut previous = String::new();
+    for sql in [
+        "SELECT 1",
+        "UPDATE threads SET archived=1 WHERE id=1",
+        "UPDATE threads SET archived=1 WHERE id=2",
+    ] {
+        c.execute_batch(sql).unwrap();
+        let actual = rows.digest(&c).unwrap();
+        assert_eq!(actual, logical_database_digest(&c).unwrap());
+        assert_ne!(actual, previous);
+        previous = actual;
+    }
+}

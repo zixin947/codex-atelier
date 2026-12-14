@@ -653,6 +653,9 @@ fn anchor_providers(
 pub fn read_rollout_provider_anchors(
     path: &Path,
 ) -> Result<Option<RolloutProviderAnchors>, RolloutReadFailure> {
+    if let Some(anchors) = super::observation::prepared_anchors(path) {
+        return Ok(anchors);
+    }
     if let Some(observed) = super::observation::read(path) {
         match observed {
             Ok(observed) if observed.require_complete().is_ok() => return observed.anchors.clone(),
@@ -709,7 +712,10 @@ impl DiagnosticRolloutProviderCache {
         }
         let pending: Vec<_> = paths
             .iter()
-            .filter(|p| !self.entries.contains_key(*p))
+            // A hit is consumed on the calling thread, where the ticket lives.
+            .filter(|p| {
+                !self.entries.contains_key(*p) && super::observation::prepared_anchors(p).is_none()
+            })
             .cloned()
             .collect();
         if pending.len() < 8 {

@@ -243,9 +243,14 @@ where
         };
         let initially_quiet = fence.initially_quiet();
         record("reconciling", Some(request.reason));
-        let result = repair(RepairAttempt {
-            number,
-            initially_quiet,
+        let result = fence.during_repair(|| {
+            crate::process::require_repair_quiet(processes.runner.as_ref(), processes.context)
+                .map_err(ManagerError::Process)?;
+            crate::process::check_repair_fence().map_err(ManagerError::Process)?;
+            repair(RepairAttempt {
+                number,
+                initially_quiet,
+            })
         });
         // finish is mandatory even after callback failure; it joins the worker and
         // performs the concrete final sweep before any verification or persistence.

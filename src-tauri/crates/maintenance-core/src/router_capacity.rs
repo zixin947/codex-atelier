@@ -34,6 +34,9 @@ pub fn rollout_logical_len(path: &Path) -> io::Result<u64> {
     let resolved = threads::resolve_rollout(path)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "rollout is missing"))?;
     if resolved.to_string_lossy().ends_with(".jsonl.zst") {
+        if let Some(len) = threads::observation::prepared_len(&resolved) {
+            return Ok(len);
+        }
         let mut decoder = zstd::stream::read::Decoder::new(fs::File::open(resolved)?)?;
         io::copy(&mut decoder, &mut io::sink())
     } else {

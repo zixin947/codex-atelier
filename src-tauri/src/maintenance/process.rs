@@ -54,8 +54,11 @@ fn bounded(mut cmd: Command) -> Result<()> {
             };
         }
         if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            // The timeout ends this operation. Reap open/osascript only after
+            // it exits on its own, without sending signals to any process.
+            let _ = thread::Builder::new()
+                .name("desktop-command-reaper".into())
+                .spawn(move || child.wait());
             return Err("Desktop 管理命令超时；未强制结束客户端".into());
         }
         thread::sleep(Duration::from_millis(50));
@@ -114,6 +117,13 @@ pub(super) fn shutdown(path: &Path, runner: &dyn Runner) -> Result<()> {
         runner.pause();
     }
     Err("Desktop 尚未退出；未强杀或重复启动".into())
+}
+/// 退出被拒绝或超时时客户端可能仍在运行，恢复路径不能再向它发请求。
+pub(super) fn restore_after_repair(path: &Path, runner: &dyn Runner) -> Result<()> {
+    if runner.running(path)? {
+        return Ok(());
+    }
+    launch_and_wait(path, runner)
 }
 /// 启动 Desktop 并等待其进程出现。
 pub(super) fn launch_and_wait(path: &Path, runner: &dyn Runner) -> Result<()> {

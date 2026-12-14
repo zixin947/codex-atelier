@@ -446,8 +446,11 @@ fn oracle(ctx: &Context, session: &Session, fresh: &PreparedAction) -> Result<Or
     }
     let mut databases = BTreeMap::new();
     for (db, program) in programs {
-        let allowed = super::super::snapshot::with_snapshot_path(&db, |_, connection| {
-            let mut allowed = BTreeSet::from([digest(connection)?]);
+        let allowed = snapshot::with_database_baseline(&db, false, |connection, baseline| {
+            let mut allowed = BTreeSet::from([baseline]);
+            if program.steps.is_empty() {
+                return Ok(allowed);
+            }
             if program.transaction {
                 connection.execute_batch("BEGIN IMMEDIATE").map_err(err)?;
                 let mut failed = false;
@@ -470,10 +473,13 @@ fn oracle(ctx: &Context, session: &Session, fresh: &PreparedAction) -> Result<Or
                 }
                 allowed.insert(digest(connection)?);
             } else {
+                // Archive steps commit separately. Preserve every intermediate
+                // result, but serialize identical SQL rows only once on this copy.
+                let mut rows = super::super::native_orphans::ProjectionRows::default();
                 for step in &program.steps {
                     let executed =
                         connection.execute(step.sql, rusqlite::params_from_iter(&step.args));
-                    allowed.insert(digest(connection)?);
+                    allowed.insert(rows.digest(connection)?);
                     if executed.is_err() {
                         break;
                     }
@@ -494,9 +500,8 @@ fn verify_effects(
     let mut database_files = BTreeSet::new();
     for (db, allowed) in &oracle.databases {
         let wal = PathBuf::from(format!("{}-wal", db.display()));
-        let before = (fingerprint(db)?, fingerprint(&wal)?);
-        let logical =
-            super::super::snapshot::with_snapshot_path(db, |_, connection| digest(connection))?;
+        let before = (fingerprint_inner(db, true)?, fingerprint_inner(&wal, true)?);
+        let logical = snapshot::with_database_baseline(db, true, |_, digest| Ok(digest))?;
         let current = (fingerprint(db)?, fingerprint(&wal)?);
         if before != current || !allowed.contains(&logical) {
             return Err("线程数据库变化不等于原始或已核原生SQL效果".into());
@@ -509,7 +514,7 @@ fn verify_effects(
         if database_files.contains(path) {
             continue;
         }
-        let current = fingerprint(path)?;
+        let current = fingerprint_inner(path, oracle.files.contains_key(path))?;
         if let Some(file) = oracle.files.get(path) {
             let actual = content(&current);
             if actual != file.before && actual != file.after {
@@ -592,7 +597,17 @@ fn apply_item_inner(
     // validate_context retains original DB membership/route state; config/file bytes
     // are checked against the producer ledger, not the obsolete original fingerprints.
     validate_context(ctx, &reviewed)?;
-    let fresh = match prepare_with_backup(ctx, id, &reviewed.backup_root) {
+    let unchanged = !matches!(reviewed.body, Body::DeferredProvider)
+        && reviewed
+            .dependencies
+            .iter()
+            .all(|(path, prior)| session.ledger.get(path) == Some(prior))
+        && reusable_plan(&reviewed);
+    let fresh = match if unchanged {
+        Ok(reviewed)
+    } else {
+        prepare_with_backup(ctx, id, &reviewed.backup_root)
+    } {
         Ok(p) => p,
         Err(_) => {
             validate_ledger(ctx, session)?;

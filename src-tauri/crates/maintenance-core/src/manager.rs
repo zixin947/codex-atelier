@@ -1041,7 +1041,7 @@ impl<'a, H: HostState, O: HostRepairOperations<H>, R: Runner + Send + Sync + 'st
                     reason: REPAIR_REASON,
                     policy: RepairTransitionPolicy::Strict,
                     writer_policy: process::ProcessPolicy::ForceCloseAll,
-                    graceful_timeout: Duration::from_secs(5),
+                    graceful_timeout: process::DESKTOP_QUIT_TIMEOUT,
                 },
                 self.processes(),
                 self.host,

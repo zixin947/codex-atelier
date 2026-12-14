@@ -48,6 +48,9 @@ struct Fingerprint {
     modified: Option<SystemTime>,
 }
 fn fingerprint(path: &Path) -> Result<Option<Fingerprint>> {
+    fingerprint_inner(path, false)
+}
+fn fingerprint_inner(path: &Path, readback: bool) -> Result<Option<Fingerprint>> {
     let m = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -57,12 +60,14 @@ fn fingerprint(path: &Path) -> Result<Option<Fingerprint>> {
         return Err("线程维护依赖不是普通文件，已保留".into());
     }
     let key = repair::stat_key(&m);
-    if let Some((len, sha256)) = repair::reused_hash(path, &key) {
-        return Ok(Some(Fingerprint {
-            len,
-            sha256,
-            modified: m.modified().ok(),
-        }));
+    if !readback {
+        if let Some((len, sha256)) = repair::reused_hash(path, &m) {
+            return Ok(Some(Fingerprint {
+                len,
+                sha256,
+                modified: m.modified().ok(),
+            }));
+        }
     }
     let mut f = fs::File::open(path).map_err(|_| "线程维护依赖无法读取")?;
     let mut hash = Sha256::new();
@@ -77,7 +82,7 @@ fn fingerprint(path: &Path) -> Result<Option<Fingerprint>> {
         len += n as u64;
     }
     let after = fs::symlink_metadata(path).map_err(|_| "线程维护依赖读取期间变化")?;
-    if len != m.len() || m.len() != after.len() || m.modified().ok() != after.modified().ok() {
+    if len != m.len() || repair::stat_key(&after) != key {
         return Err("线程维护依赖读取期间变化，请重新预览".into());
     }
     let f = Fingerprint {
@@ -85,9 +90,7 @@ fn fingerprint(path: &Path) -> Result<Option<Fingerprint>> {
         sha256: format!("{:x}", hash.finalize()),
         modified: m.modified().ok(),
     };
-    if repair::stat_key(&after) == key {
-        repair::remember_hash(path, key, f.len, &f.sha256);
-    }
+    repair::remember_hash(path, key, f.len, &f.sha256);
     Ok(Some(f))
 }
 #[derive(Clone, Default)]
@@ -117,6 +120,8 @@ pub(super) struct PreparedAction {
     route_enabled: bool,
     databases: Vec<PathBuf>,
     dependencies: BTreeMap<PathBuf, Option<Fingerprint>>,
+    // Inputs that can change the candidate set without changing any selected file.
+    snapshots: Option<Vec<(PathBuf, Option<repair::StatKey>)>>,
     scope: Scope,
     body: Body,
 }
@@ -231,14 +236,9 @@ fn io_path(home: &Path, p: &str) -> PathBuf {
     }
 }
 fn representations(path: &Path) -> Vec<PathBuf> {
-    let plain = if path.to_string_lossy().ends_with(".jsonl.zst") {
-        path.with_extension("")
-    } else {
-        path.into()
-    };
-    let mut paths = vec![plain.clone()];
-    if plain.extension().is_some_and(|e| e == "jsonl") {
-        paths.push(plain.with_extension("jsonl.zst"));
+    let mut paths = core::rollout_candidates(path);
+    if path.extension().is_some_and(|ext| ext == "json") {
+        paths.truncate(1);
     }
     paths
 }
@@ -510,11 +510,63 @@ fn signature(body: &Body) -> Result<Vec<u8>> {
     }
     .map_err(err)
 }
+fn snapshot_inputs(id: &str, relay: &Path) -> Option<Vec<(PathBuf, Option<repair::StatKey>)>> {
+    if id != "thread_poisoned_instructions" {
+        return Some(Vec::new());
+    }
+    native::instruction_snapshot_inputs(relay)?
+        .into_iter()
+        .map(|path| {
+            let version = match fs::symlink_metadata(&path) {
+                Ok(m) if m.is_file() => Some(repair::stat_key(&m)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                _ => return None,
+            };
+            Some((path, version))
+        })
+        .collect()
+}
+/// Only after validate_initial or validate_ledger has checked *all* source
+/// fingerprints and the effective database set and route have been re-evaluated.
+fn reusable_plan(p: &PreparedAction) -> bool {
+    match &p.body {
+        Body::Missing(plan) => plan.changes.iter().all(|change| {
+            let Some(path) = change.io_path.as_deref() else {
+                return true;
+            };
+            let selected =
+                core::find_trusted_rollout_backup(&plan.trusted_backup_root, &change.id, path);
+            match &change.action {
+                native::MissingRolloutAction::Restore { source, .. } => {
+                    selected.as_ref() == Some(source)
+                }
+                native::MissingRolloutAction::Archive => selected.is_none(),
+            }
+        }),
+        Body::Instructions(plan) => {
+            plan.inputs_complete
+                && p.snapshots.is_some()
+                && p.snapshots == snapshot_inputs(&p.id, &plan.relay_directory)
+        }
+        // Catalog changes can contain paths to the short-lived SQLite projection.
+        Body::Write(plan) => plan.catalog_changes.is_empty(),
+        Body::Legacy(_) | Body::Response(_) | Body::Noop => true,
+        // Validation can reuse a deferred verdict. Dispatch always resolves it anew.
+        Body::DeferredProvider => true,
+    }
+}
+#[cfg(test)]
+thread_local! {
+    pub(super) static PLAN_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 fn prepare_internal(ctx: &Context, id: &str, backup: &Path, defer: bool) -> Result<PreparedAction> {
     if !handles(id) {
         return Err("不支持此线程维护项目".into());
     }
     let input = input(ctx)?;
+    #[cfg(test)]
+    PLAN_BUILDS.with(|count| count.set(count.get() + 1));
+    let snapshots = snapshot_inputs(id, &input.relay);
     let mut dependencies = BTreeMap::new();
     for db in &input.databases {
         for p in [db.clone(), PathBuf::from(format!("{}-wal", db.display()))] {
@@ -607,9 +659,16 @@ fn prepare_internal(ctx: &Context, id: &str, backup: &Path, defer: bool) -> Resu
             _ => (),
         }
         for path in observed {
-            for p in representations(&path) {
-                scope.files.insert(p.clone());
-                dependencies.insert(p.clone(), fingerprint(&p)?);
+            scope.files.extend(representations(&path));
+            // Include fallback representations as read dependencies only.
+            for p in core::rollout_candidates(&path) {
+                let version = fingerprint(&p)?;
+                let resolved_json =
+                    path.extension().is_some_and(|ext| ext == "json") && version.is_some();
+                dependencies.insert(p, version);
+                if resolved_json {
+                    break;
+                }
             }
         }
         core_body(ctx, id, &input, backup, projections, defer)
@@ -661,7 +720,10 @@ fn prepare_internal(ctx: &Context, id: &str, backup: &Path, defer: bool) -> Resu
             return Err("线程维护依赖在预览期间变化，请重试".into());
         }
     }
+    // A racing migration directory cannot be used as a cache key.
+    let snapshots = snapshots.filter(|s| snapshot_inputs(id, &input.relay).as_ref() == Some(s));
     Ok(PreparedAction {
+        snapshots,
         id: id.into(),
         home: ctx.home.clone(),
         app_root: ctx.app_root.clone(),
@@ -1184,6 +1246,9 @@ pub(super) fn prepare_sequence(
 pub(super) fn validate_sequence(ctx: &Context, plans: &[PreparedAction]) -> Result<()> {
     for p in plans {
         validate_initial(ctx, p)?;
+        if reusable_plan(p) {
+            continue;
+        }
         let fresh = prepare_internal(
             ctx,
             &p.id,

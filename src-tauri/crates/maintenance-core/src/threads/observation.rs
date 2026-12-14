@@ -44,7 +44,7 @@ fn stamp(path: &Path) -> Result<Stamp, String> {
         identity,
     })
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct HistoryLine {
     end: u64,
     newline: bool,
@@ -54,9 +54,12 @@ struct HistoryLine {
     base: Option<String>,
     invalid_base: bool,
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Observation {
     pub first_meta: Option<Value>,
+    // Decompressed offsets of first meta, last matching meta and final settings.
+    pub(super) positions: [Option<usize>; 3],
+    pub(super) settings_match: bool,
     pub anchors: Result<Option<RolloutProviderAnchors>, RolloutReadFailure>,
     pub response_ids: Result<usize, String>,
     pub instruction_issue: repair::SessionInstructionIssue,
@@ -92,6 +95,119 @@ struct Cache {
     prefixes: BTreeMap<PathBuf, (u64, [u8; 32])>,
 }
 thread_local! { static CACHE: RefCell<Option<Cache>> = const { RefCell::new(None) }; }
+/// One ticket owns this bounded set of complete, stable file summaries. No SQLite
+/// handles, partial results or mutable observation scopes cross the IPC boundary.
+#[derive(Default)]
+pub struct RepairHistory {
+    ids: std::collections::BTreeSet<String>,
+    entries: BTreeMap<PathBuf, (Stamp, Observation, [u8; 32])>,
+    bytes: usize,
+}
+thread_local! {
+    static BATCH: RefCell<Option<RepairHistory>> = const { RefCell::new(None) };
+}
+impl RepairHistory {
+    pub fn run<T>(&mut self, f: impl FnOnce() -> T) -> T {
+        struct Reset<'a>(&'a mut RepairHistory, Option<RepairHistory>);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                *self.0 = BATCH.replace(self.1.take()).unwrap();
+            }
+        }
+        let previous = BATCH.replace(Some(std::mem::take(self)));
+        let _reset = Reset(self, previous);
+        f()
+    }
+}
+fn batch<T>(f: impl FnOnce(&mut RepairHistory) -> T) -> Option<T> {
+    BATCH.with_borrow_mut(|b| b.as_mut().map(f))
+}
+fn reusable(path: &Path, now: &Stamp) -> Option<(Observation, [u8; 32])> {
+    if !cfg!(unix) || now.modified.is_none() {
+        return None;
+    }
+    batch(|b| {
+        let (before, observed, hash) = b.entries.get(path)?;
+        (before == now).then(|| (observed.clone(), *hash))
+    })?
+}
+/// Unscoped planning reads must resolve plain/compressed preference again.
+pub(super) fn prepared(path: &Path) -> Option<Observation> {
+    if BATCH.with_borrow(Option::is_none) {
+        return None;
+    }
+    let path = physical(path).ok()?;
+    reusable(&path, &stamp(&path).ok()?).map(|(o, _)| o)
+}
+pub(crate) fn prepared_len(path: &Path) -> Option<u64> {
+    prepared(path).map(|o| o.bytes_read)
+}
+/// Bind offsets to the exact original buffer passed to the byte-preserving
+/// patcher, even if a different representation appears while it is reading.
+pub fn repair_record_starts(path: &Path, original: &[u8]) -> Option<[Option<usize>; 3]> {
+    if BATCH.with_borrow(Option::is_none) {
+        return None;
+    }
+    let physical = fs::canonicalize(path).ok()?;
+    let (summary, hash) = reusable(&physical, &stamp(&physical).ok()?)?;
+    (hash == <[u8; 32]>::from(Sha256::digest(original))).then_some(summary.positions)
+}
+pub(super) fn read_for_repair(path: &Path) -> Option<Result<Rc<Observation>, String>> {
+    // Use the native standalone parser to report candidate errors verbatim.
+    read(path).or_else(|| {
+        prepared(path)
+            .filter(|o| o.response_ids.is_ok())
+            .map(|o| Ok(Rc::new(o)))
+    })
+}
+/// Only available for a complete, byte-for-byte stable stream (including compressed input).
+#[cfg(unix)]
+pub fn repair_sha256(path: &Path, metadata: &fs::Metadata) -> Option<[u8; 32]> {
+    use std::os::unix::fs::MetadataExt;
+    if BATCH.with_borrow(Option::is_none) {
+        return None;
+    }
+    let path = fs::canonicalize(path).ok()?;
+    batch(|b| {
+        let (s, _, digest) = b.entries.get(&path)?;
+        (s.identity
+            == (
+                metadata.dev(),
+                metadata.ino(),
+                metadata.ctime(),
+                metadata.ctime_nsec(),
+            )
+            && s.modified == Some(metadata.modified().ok()?)
+            && s.len == metadata.len())
+        .then_some(*digest)
+    })?
+}
+/// Provider-only gates need no history replay. Keep the current operation's
+/// representation and end-of-scope checks even when its source was scanned earlier.
+pub(super) fn prepared_anchors(path: &Path) -> Option<Option<RolloutProviderAnchors>> {
+    if full_active() || BATCH.with_borrow(Option::is_none) {
+        return None;
+    }
+    let resolved = physical(path).ok()?;
+    let before = stamp(&resolved).ok()?;
+    let anchors = reusable(&resolved, &before)?.0.anchors.ok()?;
+    CACHE.with_borrow_mut(|scope| {
+        if let Some(c) = scope {
+            if c.requests.get(path).is_some_and(|p| p != &resolved)
+                || c.entries.get(&resolved).is_some_and(|(s, _)| s != &before)
+                || c.providers
+                    .get(&resolved)
+                    .is_some_and(|(s, _)| s != &before)
+            {
+                return None;
+            }
+            c.requests.insert(path.into(), resolved.clone());
+            c.providers.insert(resolved, (before, Ok(anchors.clone())));
+        }
+        Some(anchors)
+    })
+}
+
 pub fn active() -> bool {
     CACHE.with(|cache| cache.borrow().is_some())
 }
@@ -190,6 +306,14 @@ pub fn with_full_scope<T>(
         return Err("full observation must own the outer scope".into());
     }
     let ids = history::collect_rollout_ids(roots);
+    // A change in the set of possible history_base targets invalidates structural verdicts.
+    batch(|b| {
+        if b.ids != ids {
+            b.entries.clear();
+            b.bytes = 0;
+            b.ids = ids.clone();
+        }
+    });
     Ok(with_scope(|| {
         CACHE.with(|c| c.borrow_mut().as_mut().unwrap().full = Some((total_bytes, Rc::new(ids))));
         f()
@@ -343,12 +467,31 @@ pub fn read(path: &Path) -> Option<Result<Rc<Observation>, String>> {
                 .map(|(_, ids)| ids.clone())
         });
         let live = live_appends(&physical);
+        let remember = full_ids.is_some() && BATCH.with_borrow(Option::is_some);
+        if remember && summary_budget >= 4 * MAX_FIELD_BYTES {
+            if let Some((summary, hash)) = reusable(&physical, &before)
+                .filter(|(s, _)| s.bytes_read <= allowance && allowance > 0)
+            {
+                let result = Ok(Rc::new(summary));
+                CACHE.with_borrow_mut(|cache| {
+                    let c = cache.as_mut().unwrap();
+                    let observed = result.as_ref().unwrap();
+                    c.bytes += observed.bytes_read;
+                    c.summary_bytes += observed.summary_bytes;
+                    if live {
+                        c.prefixes.insert(physical.clone(), (before.len, hash));
+                    }
+                    c.entries.insert(physical, (before, result.clone()));
+                });
+                return result;
+            }
+        }
         let mut before = before;
         let mut attempts = 0;
         let (result, prefix) = loop {
             // A live rollout is read only up to its stamped length, so bytes appended
             // during the scan are never half-consumed.
-            let prefix = live.then(|| Rc::new(RefCell::new(Prefix::default())));
+            let prefix = (live || remember).then(|| Rc::new(RefCell::new(Prefix::default())));
             let result = scan_with_ids(
                 &physical,
                 allowance,
@@ -377,8 +520,32 @@ pub fn read(path: &Path) -> Option<Result<Rc<Observation>, String>> {
             c.summary_bytes += result.as_ref().map_or(0, |v| v.summary_bytes);
             if let Some(prefix) = prefix {
                 let prefix = std::mem::take(&mut *prefix.borrow_mut());
-                c.prefixes
-                    .insert(physical.clone(), (prefix.len, prefix.hasher.finalize().into()));
+                let hash = prefix.hasher.finalize().into();
+                if live {
+                    c.prefixes.insert(physical.clone(), (prefix.len, hash));
+                }
+                if remember && prefix.len == before.len && stamp(&physical).as_ref() == Ok(&before)
+                {
+                    if let Ok(o) = &result {
+                        if o.complete
+                            && o.error.is_none()
+                            && o.full_history.as_ref().is_some_and(|h| h.complete)
+                        {
+                            batch(|b| {
+                                if let Some((_, old, _)) = b.entries.remove(&physical) {
+                                    b.bytes -= old.summary_bytes;
+                                }
+                                if b.bytes + o.summary_bytes <= 64 * 1024 * 1024 {
+                                    b.bytes += o.summary_bytes;
+                                    b.entries.insert(
+                                        physical.clone(),
+                                        (before.clone(), (**o).clone(), hash),
+                                    );
+                                }
+                            });
+                        }
+                    }
+                }
             }
             c.entries.insert(physical, (before, result.clone()));
         });
@@ -492,8 +659,7 @@ fn provider(value: &Value, which: &str) -> Result<Option<String>, RolloutReadFai
 pub(super) fn scan(path: &Path, budget: u64, summary_budget: usize) -> Result<Observation, String> {
     scan_with_ids(path, budget, summary_budget, None, None)
 }
-/// `stable` bounds a plain rollout to the bytes that existed when it was stamped and
-/// hashes every byte streamed from it.
+/// Bound the raw stream to the stamped length and hash it before any decompression.
 fn scan_with_ids(
     path: &Path,
     budget: u64,
@@ -503,6 +669,8 @@ fn scan_with_ids(
 ) -> Result<Observation, String> {
     let mut out = Observation {
         first_meta: None,
+        positions: [None; 3],
+        settings_match: true,
         anchors: Ok(None),
         response_ids: Ok(0),
         instruction_issue: repair::SessionInstructionIssue::Healthy,
@@ -526,18 +694,21 @@ fn scan_with_ids(
         (summary_budget.saturating_sub(4 * MAX_FIELD_BYTES)) / std::mem::size_of::<HistoryLine>(),
     );
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut reader: Box<dyn BufRead> = if path.to_string_lossy().ends_with(".jsonl.zst") {
-        Box::new(std::io::BufReader::new(
-            zstd::stream::read::Decoder::new(file).map_err(|e| e.to_string())?,
-        ))
-    } else if let Some((len, prefix)) = stable {
-        use std::io::Read;
-        Box::new(std::io::BufReader::new(Hashing {
+    use std::io::Read;
+    let raw: Box<dyn Read> = if let Some((len, prefix)) = stable {
+        Box::new(Hashing {
             inner: file.take(len),
             prefix,
-        }))
+        })
     } else {
-        Box::new(std::io::BufReader::new(file))
+        Box::new(file)
+    };
+    let mut reader: Box<dyn BufRead> = if path.to_string_lossy().ends_with(".jsonl.zst") {
+        Box::new(std::io::BufReader::new(
+            zstd::stream::read::Decoder::new(raw).map_err(|e| e.to_string())?,
+        ))
+    } else {
+        Box::new(std::io::BufReader::new(raw))
     };
     let mut record = vec![];
     let mut oversized = false;
@@ -667,6 +838,7 @@ fn scan_with_ids(
             });
         }
         if let Some(v) = &value {
+            let start = Some(out.bytes_read as usize - n);
             if v["type"] == "session_meta" {
                 if record.len() > MAX_FIELD_BYTES {
                     out.error = Some("session metadata exceeds observation budget".into());
@@ -689,6 +861,7 @@ fn scan_with_ids(
                     out.first_meta = Some(
                         json!({"type":"session_meta", "payload":{"id":v.pointer("/payload/id"), "cwd":v.pointer("/payload/cwd"), "model_provider":v.pointer("/payload/model_provider")}}),
                     );
+                    out.positions = [start, start, None];
                     out.instruction_issue = repair::session_meta_instruction_issue_value(v);
                     last_provider = provider(v, "last");
                     settings = None;
@@ -699,6 +872,9 @@ fn scan_with_ids(
                         .and_then(|v| v.pointer("/payload/id"))
                         .and_then(Value::as_str)
                 {
+                    out.positions[1] = start;
+                    out.positions[2] = None;
+                    out.settings_match = true;
                     last_provider = provider(v, "last");
                     settings = None;
                 }
@@ -715,6 +891,18 @@ fn scan_with_ids(
                     out.error = Some("settings provider exceeds observation budget".into());
                     break;
                 }
+                out.positions[2] = start;
+                out.settings_match = match v.pointer("/payload/thread_id") {
+                    None | Some(Value::Null) => true,
+                    Some(Value::String(id)) => {
+                        out.first_meta
+                            .as_ref()
+                            .and_then(|m| m.pointer("/payload/id"))
+                            .and_then(Value::as_str)
+                            == Some(id)
+                    }
+                    _ => false,
+                };
                 settings = Some(provider.map(str::to_owned));
             }
         }

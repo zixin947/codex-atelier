@@ -226,7 +226,7 @@ impl RepairOperations for Ops {
             r.writer_policy,
             atelier_maintenance_core::process::ProcessPolicy::ForceCloseAll
         );
-        assert_eq!(r.graceful_timeout, Duration::from_secs(5));
+        assert_eq!(r.graceful_timeout, Duration::from_secs(10));
         if self.pending_during_transition {
             JournalStore::new(&r.paths.verification.relay_root)
                 .write_with_source(

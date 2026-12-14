@@ -32,6 +32,9 @@ struct Stamp {
     modified: Option<std::time::SystemTime>,
 }
 fn stamp(path: &Path) -> Result<Option<Stamp>> {
+    stamp_inner(path, false)
+}
+fn stamp_inner(path: &Path, readback: bool) -> Result<Option<Stamp>> {
     let m = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -39,6 +42,18 @@ fn stamp(path: &Path) -> Result<Option<Stamp>> {
     };
     if !m.is_file() || m.file_type().is_symlink() {
         return Err(format!("孤儿修复依赖不是普通文件：{}", path.display()));
+    }
+    let key = super::repair::stat_key(&m);
+    let history = path.to_string_lossy().ends_with(".jsonl")
+        || path.to_string_lossy().ends_with(".jsonl.zst");
+    if history && !readback {
+        if let Some((length, sha256)) = super::repair::reused_hash(path, &m) {
+            return Ok(Some(Stamp {
+                length,
+                sha256,
+                modified: m.modified().ok(),
+            }));
+        }
     }
     let mut f = fs::File::open(path).map_err(err)?;
     let mut digest = Sha256::new();
@@ -53,12 +68,16 @@ fn stamp(path: &Path) -> Result<Option<Stamp>> {
         length += n as u64;
     }
     let after = fs::symlink_metadata(path).map_err(err)?;
-    if m.len() != length || m.len() != after.len() || m.modified().ok() != after.modified().ok() {
+    if m.len() != length || super::repair::stat_key(&after) != key {
         return Err("孤儿修复依赖读取期间变化".into());
+    }
+    let sha256 = format!("{:x}", digest.finalize());
+    if history {
+        super::repair::remember_hash(path, key, length, &sha256);
     }
     Ok(Some(Stamp {
         length,
-        sha256: format!("{:x}", digest.finalize()),
+        sha256,
         modified: after.modified().ok(),
     }))
 }
@@ -364,10 +383,9 @@ impl Prepared {
         &self.catalog
     }
 }
-fn decode(path: &Path) -> Result<Vec<u8>> {
-    let bytes = read_bounded(path, inspect::LIMIT)?;
+fn decode(path: &Path, bytes: &[u8]) -> Result<Vec<u8>> {
     if path.to_string_lossy().ends_with(".jsonl.zst") {
-        let decoder = zstd::stream::read::Decoder::new(bytes.as_slice()).map_err(err)?;
+        let decoder = zstd::stream::read::Decoder::new(bytes).map_err(err)?;
         let mut out = vec![];
         decoder
             .take(inspect::LIMIT + 1)
@@ -378,7 +396,7 @@ fn decode(path: &Path) -> Result<Vec<u8>> {
         }
         Ok(out)
     } else {
-        Ok(bytes)
+        Ok(bytes.to_vec())
     }
 }
 #[derive(Clone)]
@@ -467,8 +485,29 @@ fn build(
     let mut files = vec![];
     for (path, refs) in groups {
         let id = &refs[0].id;
-        let logical = decode(&path)?;
-        let rs = records(&logical);
+        let before = read_bounded(&path, inspect::LIMIT)?;
+        let logical = decode(&path, &before)?;
+        let rs = if let Some(starts) = core::observation::repair_record_starts(&path, &before) {
+            let mut selected = vec![];
+            for start in starts.into_iter().flatten() {
+                if selected.last().is_some_and(|r: &Record| r.begin == start) {
+                    continue;
+                }
+                let line = logical
+                    .get(start..)
+                    .ok_or("无法读取孤儿历史锚点")?
+                    .split_inclusive(|b| *b == b'\n')
+                    .next()
+                    .unwrap_or_default();
+                let mut record = records(line).pop().ok_or("无法读取孤儿历史锚点")?;
+                record.begin += start;
+                record.end += start;
+                selected.push(record);
+            }
+            selected
+        } else {
+            records(&logical)
+        };
         let (first, last, settings) = selected_records(&rs, id)?;
         let mut models = refs
             .iter()
@@ -568,7 +607,6 @@ fn build(
         if path.to_string_lossy().ends_with(".jsonl.zst") {
             after = zstd::stream::encode_all(after.as_slice(), 3).map_err(err)?;
         }
-        let before = read_bounded(&path, inspect::LIMIT)?;
         files.push(FileEffect { path, before, after });
         rows.extend(refs.into_iter().map(|before| RowEffect {
             provider: official.provider.clone(),
@@ -585,9 +623,8 @@ fn build(
         .map(|r| r.before.db.clone())
         .collect::<BTreeSet<_>>()
     {
-        let expected = super::snapshot::with_snapshot_path(&db, |_, conn| {
+        let expected = super::snapshot::with_database_baseline(&db, false, |conn, original| {
             conn.execute_batch("BEGIN IMMEDIATE").map_err(err)?;
-            let original = logical_database_digest(conn)?;
             let triggers = {
                 let mut q=conn.prepare("SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name='threads'").map_err(err)?;
                 let rows = q
@@ -919,10 +956,58 @@ pub(super) fn apply_verified(
     )?;
     Ok(Outcome { details:vec![format!("已从真实候选集接管 {} 个线程数据库引用和 {} 个历史文件，健康 foreign/openai/Atelier 记录保持原样；备份 {}",p.rows.len(),p.files.len(),backup.display())],effects,failure:None })
 }
+/// One private SQL simulation, never shared with a real postcondition read.
+/// Re-read every column (including trigger side effects), preserving SQLite type,
+/// order and length. Only the expensive canonical JSON encoding is reused.
+#[derive(Default)]
+pub(super) struct ProjectionRows {
+    encoded: std::collections::HashMap<[u8; 32], std::sync::Arc<[u8]>>,
+    // SHA state after an unchanged leading run of tables in canonical schema order.
+    prefixes: BTreeMap<String, ([u8; 32], Sha256)>,
+    bytes: usize,
+}
+impl ProjectionRows {
+    pub fn digest(&mut self, conn: &rusqlite::Connection) -> Result<String> {
+        digest_rows(conn, Some(self))
+    }
+    fn key(row: &rusqlite::Row<'_>, columns: usize) -> Result<[u8; 32]> {
+        use rusqlite::types::ValueRef;
+        let mut hash = Sha256::new();
+        for n in 0..columns {
+            match row.get_ref(n).map_err(err)? {
+                ValueRef::Null => hash.update([0]),
+                ValueRef::Integer(i) => {
+                    hash.update([1]);
+                    hash.update(i.to_le_bytes());
+                }
+                ValueRef::Real(f) => {
+                    hash.update([2]);
+                    hash.update(f.to_bits().to_le_bytes());
+                }
+                v @ (ValueRef::Text(b) | ValueRef::Blob(b)) => {
+                    hash.update([if matches!(v, ValueRef::Text(_)) { 3 } else { 4 }]);
+                    hash.update((b.len() as u64).to_le_bytes());
+                    hash.update(b);
+                }
+            }
+        }
+        Ok(hash.finalize().into())
+    }
+}
+#[cfg(test)]
+thread_local! { pub(super) static FRESH_DIGESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 /// Canonical full database observation, including non-thread tables and schema. This
 /// proves the physical DB after stamp came from the reviewed SQL effects, not an
 /// arbitrary file hash observed after another writer changed unrelated data.
 pub(super) fn logical_database_digest(conn: &rusqlite::Connection) -> Result<String> {
+    #[cfg(test)]
+    FRESH_DIGESTS.with(|counter| counter.set(counter.get() + 1));
+    digest_rows(conn, None)
+}
+fn digest_rows(
+    conn: &rusqlite::Connection,
+    mut cache: Option<&mut ProjectionRows>,
+) -> Result<String> {
     let mut hash = Sha256::new();
     let mut schema = conn
         .prepare("SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name,tbl_name")
@@ -958,7 +1043,19 @@ pub(super) fn logical_database_digest(conn: &rusqlite::Connection) -> Result<Str
         hash.update(serde_json::to_vec(&columns).map_err(err)?);
         let mut rows = statement.query([]).map_err(err)?;
         let mut encoded = vec![];
+        let mut table = hash.clone();
         while let Some(row) = rows.next().map_err(err)? {
+            let key = if let Some(rows) = &cache {
+                let key = ProjectionRows::key(row, columns.len())?;
+                table.update(key);
+                if let Some(bytes) = rows.encoded.get(&key) {
+                    encoded.push(bytes.clone());
+                    continue;
+                }
+                Some(key)
+            } else {
+                None
+            };
             let mut fields = vec![];
             for n in 0..columns.len() {
                 use rusqlite::types::ValueRef;
@@ -970,12 +1067,31 @@ pub(super) fn logical_database_digest(conn: &rusqlite::Connection) -> Result<Str
                     ValueRef::Blob(b) => serde_json::json!(["blob", b]),
                 });
             }
-            encoded.push(serde_json::to_vec(&fields).map_err(err)?);
+            let bytes: std::sync::Arc<[u8]> = serde_json::to_vec(&fields).map_err(err)?.into();
+            if let (Some(rows), Some(key)) = (&mut cache, key) {
+                if rows.bytes + bytes.len() + 96 <= 32 * 1024 * 1024 {
+                    rows.bytes += bytes.len() + 96;
+                    rows.encoded.insert(key, bytes.clone());
+                }
+            }
+            encoded.push(bytes);
+        }
+        // The key includes schema, pragmas, all preceding canonical bytes,
+        // column names and every typed row. No unchanged-table assumption.
+        let key: [u8; 32] = table.finalize().into();
+        if let Some((prior, state)) = cache.as_ref().and_then(|rows| rows.prefixes.get(name)) {
+            if *prior == key {
+                hash = state.clone();
+                continue;
+            }
         }
         encoded.sort();
         for row in encoded {
             hash.update((row.len() as u64).to_le_bytes());
             hash.update(row);
+        }
+        if let Some(rows) = &mut cache {
+            rows.prefixes.insert(name.clone(), (key, hash.clone()));
         }
     }
     Ok(format!("{:x}", hash.finalize()))
@@ -1031,9 +1147,8 @@ fn certify_effects(
     let mut effects = ApprovedEffects::default();
     for db in expected_databases.keys() {
         let wal = PathBuf::from(format!("{}-wal", db.display()));
-        let before = (stamp(db)?, stamp(&wal)?);
-        let digest =
-            super::snapshot::with_snapshot_path(db, |_, conn| logical_database_digest(conn))?;
+        let before = (stamp_inner(db, true)?, stamp_inner(&wal, true)?);
+        let digest = super::snapshot::with_database_baseline(db, true, |_, digest| Ok(digest))?;
         if digest != expected_databases[db] || before != (stamp(db)?, stamp(&wal)?) {
             return Err(
                 "孤儿接管关闭写连接后的稳定后验失败；已保留备份与恢复记录，未批准后续线程修复"
@@ -1057,7 +1172,7 @@ fn certify_effects(
     }
     for f in &p.files {
         let bytes = if committed { &f.after } else { &f.before };
-        let after = stamp(&f.path)?;
+        let after = stamp_inner(&f.path, true)?;
         if !after.as_ref().is_some_and(|s| {
             s.length == bytes.len() as u64 && s.sha256 == format!("{:x}", Sha256::digest(bytes))
         }) {

@@ -381,3 +381,159 @@ fn live_appends_never_cover_compressed_rollouts() {
         assert!(validate().is_err());
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn repair_ticket_reuses_complete_summaries_and_reopens_rewritten_plain_and_zstd() {
+    use std::fs::{File, FileTimes};
+    for compressed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [dir.path().to_path_buf()];
+        let path = dir.path().join(if compressed {
+            "rollout-a.jsonl.zst"
+        } else {
+            "rollout-a.jsonl"
+        });
+        let bytes = |id: &str| {
+            let raw = format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\",\"model_provider\":\"openai\"}}}}\r\n{{}}\n");
+            if compressed {
+                zstd::stream::encode_all(raw.as_bytes(), 1).unwrap()
+            } else {
+                raw.into_bytes()
+            }
+        };
+        let inspect = |id: &str, opens| {
+            with_full_scope(&roots, 1024, || {
+                let o = read(&path).unwrap().unwrap();
+                assert_eq!(o.first_meta.as_ref().unwrap()["payload"]["id"], id);
+                assert_eq!(metrics(), (opens, o.bytes_read));
+                assert_eq!(o.positions, [Some(0), Some(0), None]);
+                validate().unwrap();
+            })
+            .unwrap()
+        };
+        let mut ticket = RepairHistory::default();
+        fs::write(&path, bytes("1")).unwrap();
+        ticket.run(|| inspect("1", 1));
+        assert!(prepared(&path).is_none());
+        ticket.run(|| {
+            inspect("1", 0);
+            with_full_scope(&roots, 1024, || {
+                read(&path).unwrap().unwrap();
+                let before = fs::metadata(&path).unwrap();
+                let after = bytes("2");
+                assert_eq!(before.len(), after.len() as u64);
+                fs::write(&path, after).unwrap();
+                File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_times(FileTimes::new().set_modified(before.modified().unwrap()))
+                    .unwrap();
+                assert_eq!(
+                    before.modified().unwrap(),
+                    fs::metadata(&path).unwrap().modified().unwrap()
+                );
+                assert!(validate().unwrap_err().contains("changed"));
+                assert!(prepared(&path).is_none());
+            })
+            .unwrap();
+            inspect("2", 1);
+            inspect("2", 0);
+            let replacement = dir.path().join("replacement");
+            fs::write(&replacement, bytes("3")).unwrap();
+            fs::rename(replacement, &path).unwrap();
+            inspect("3", 1);
+            // A summary must never turn a partial new observation into a complete one.
+            with_full_scope(&roots, 2, || {
+                assert!(!read(&path).unwrap().unwrap().complete);
+                assert_eq!(metrics(), (1, 2));
+            })
+            .unwrap();
+        });
+    }
+}
+
+#[test]
+fn shared_repair_positions_preserve_crlf_last_meta_and_foreign_settings_rejection() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rollout-a.jsonl.zst");
+    let db = dir.path().join("state.sqlite");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY,model_provider TEXT,model TEXT,rollout_path TEXT,archived INTEGER,source TEXT)").unwrap();
+    conn.execute(
+        "INSERT INTO threads VALUES ('a','openai','x',?1,0,'cli')",
+        [path.to_str().unwrap()],
+    )
+    .unwrap();
+    drop(conn);
+    let plan = || {
+        repair::plan_provider_convergence(
+            std::slice::from_ref(&db),
+            repair::ProviderTarget::Official,
+            dir.path(),
+        )
+    };
+    let mut ticket = RepairHistory::default();
+    for (owner, provider) in [("a", "aimai1"), ("b", "openai")] {
+        let meta = serde_json::json!({"type":"session_meta","payload":{"id":"a","model_provider":provider}});
+        let settings = serde_json::json!({"type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":owner,"thread_settings":{"model_provider_id":provider}}});
+        let body = format!("{meta}\r\n{settings}\n{{\"unrelated\":1}}\n{meta}\r\n{settings}\n");
+        fs::write(&path, zstd::stream::encode_all(body.as_bytes(), 1).unwrap()).unwrap();
+        let expected = plan();
+        ticket.run(|| {
+            with_full_scope(&[dir.path().into()], 8192, || {
+                read(&path).unwrap().unwrap();
+            })
+            .unwrap();
+            let actual = plan();
+            if owner == "b" {
+                let err = actual.unwrap_err().to_string();
+                assert!(err.contains("another task"), "{err}");
+                assert_eq!(err, expected.unwrap_err().to_string());
+            } else {
+                let actual = actual.unwrap();
+                assert_eq!(actual.files.len(), 1);
+                assert_eq!(
+                    serde_json::to_vec(&actual).unwrap(),
+                    serde_json::to_vec(&expected.unwrap()).unwrap()
+                );
+            }
+        });
+    }
+}
+
+#[test]
+fn repair_history_rechecks_base_membership_and_plain_file_preference() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = [dir.path().to_owned()];
+    let path = dir.path().join("rollout-main.jsonl.zst");
+    let base = "01234567-89ab-cdef-0123-456789abcdef";
+    let meta = serde_json::json!({"ordinal":1,"type":"session_meta","payload":{"id":"main","history_base":{"thread_id":base,"end_ordinal_exclusive":1}}});
+    fs::write(
+        &path,
+        zstd::stream::encode_all(format!("{meta}\n").as_bytes(), 1).unwrap(),
+    )
+    .unwrap();
+    let mut ticket = RepairHistory::default();
+    let check = |missing| {
+        with_full_scope(&roots, 4096, || {
+            let summary = read(&path).unwrap().unwrap();
+            assert_eq!(summary.full_history().unwrap().missing_base_refs, missing);
+            validate().unwrap();
+        })
+        .unwrap()
+    };
+    ticket.run(|| {
+        check(1);
+        fs::write(dir.path().join(format!("rollout-{base}.jsonl")), b"{}\n").unwrap();
+        check(0);
+        with_full_scope(&roots, 4096, || {
+            read(&path).unwrap().unwrap();
+            fs::write(path.with_extension(""), b"{}\n").unwrap();
+            assert!(validate().unwrap_err().contains("representation changed"));
+            assert!(prepared(&path).is_none());
+        })
+        .unwrap();
+    });
+}

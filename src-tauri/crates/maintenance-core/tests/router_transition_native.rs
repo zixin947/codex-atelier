@@ -32,14 +32,25 @@ struct FakeRunner {
 impl Runner for FakeRunner {
     fn output(&self, op: &Operation) -> io::Result<CommandOutput> {
         self.calls.lock().unwrap().push(op.clone());
-        if *op == Operation::Processes && self.fail_ps.load(Ordering::SeqCst) {
+        if matches!(op, Operation::Processes | Operation::ProcessTree)
+            && self.fail_ps.load(Ordering::SeqCst)
+        {
             return Err(io::Error::other("synthetic ps failure"));
         }
         let stdout = match op {
-            Operation::Processes if self.writer.load(Ordering::SeqCst) => {
-                b"77 /synthetic/bin/codex --fixture\n".to_vec()
+            Operation::ProcessTree if self.writer.load(Ordering::SeqCst) => {
+                b"77 1 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT\n".to_vec()
             }
-            Operation::IsAppRunning => b"false".to_vec(),
+            Operation::Processes if self.writer.load(Ordering::SeqCst) => {
+                b"77 /Applications/ChatGPT.app/Contents/Resources/codex --fixture\n".to_vec()
+            }
+            Operation::IsAppRunning => self.writer.load(Ordering::SeqCst).to_string().into_bytes(),
+            Operation::QuitApp => {
+                if !self.sticky.load(Ordering::SeqCst) {
+                    self.writer.store(false, Ordering::SeqCst);
+                }
+                vec![]
+            }
             _ => vec![],
         };
         Ok(CommandOutput {
@@ -48,11 +59,8 @@ impl Runner for FakeRunner {
             stderr: vec![],
         })
     }
-    fn signal_kill(&self, _: u32) -> io::Result<()> {
-        if !self.sticky.load(Ordering::SeqCst) {
-            self.writer.store(false, Ordering::SeqCst);
-        }
-        Ok(())
+    fn signal_kill(&self, pid: u32) -> io::Result<()> {
+        panic!("a transition cannot signal PID {pid}")
     }
     fn exists(&self, _: &Path) -> bool {
         false

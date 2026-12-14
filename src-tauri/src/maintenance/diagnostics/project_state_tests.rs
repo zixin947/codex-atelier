@@ -719,3 +719,38 @@ fn account_unknown_migration_schema_and_missing_project_tables_stay_warning() {
         assert_eq!(fs::read(f.ctx.home.join(".codex-global-state.json")).unwrap(), before);
     }
 }
+
+#[test]
+fn batch_project_dependencies_detect_restored_mtime_and_recheck_real_sql() {
+    use super::super::{native_orphans::FRESH_DIGESTS, snapshot};
+    let f = Fixture::new();
+    let path = f.row("main", "", Some("cli"), 3, false);
+    snapshot::with_repair_databases(|| {
+        let plan = prepare(&f.ctx).unwrap();
+        assert!(!plan.updates.is_empty());
+        let before = fs::metadata(&path).unwrap();
+        let changed = fs::read_to_string(&path)
+            .unwrap()
+            .replace("restored", "modified");
+        fs::write(&path, changed).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(before.modified().unwrap())
+            .unwrap();
+        assert_eq!(before.len(), fs::metadata(&path).unwrap().len());
+        assert!(validate(&f.ctx, &plan).is_err());
+        let plan = prepare(&f.ctx).unwrap();
+        snapshot::with_database_baseline(&f.db, true, |_, _| Ok(())).unwrap();
+        FRESH_DIGESTS.set(0);
+        let outcome = f.apply(&plan);
+        assert!(outcome.success, "{}", outcome.detail);
+        assert_eq!(
+            FRESH_DIGESTS.get(),
+            2,
+            "simulation and independent readback"
+        );
+        assert_eq!(f.cwd("main"), "/modified/main");
+    });
+}

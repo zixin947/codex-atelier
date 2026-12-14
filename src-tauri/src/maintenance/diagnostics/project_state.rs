@@ -26,6 +26,27 @@ struct Stamp {
     modified: Option<SystemTime>,
 }
 fn stamp(path: &Path) -> Result<Option<Stamp>> {
+    if super::snapshot::repair_active()
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                [".jsonl", ".jsonl.zst", ".sqlite", ".sqlite-wal"]
+                    .iter()
+                    .any(|ext| name.ends_with(ext))
+            })
+    {
+        return super::repair::ordinary_stamp(path).map(|value| {
+            value.map(|(length, sha256, modified)| Stamp {
+                length,
+                sha256,
+                modified,
+            })
+        });
+    }
+    read_stamp(path)
+}
+fn read_stamp(path: &Path) -> Result<Option<Stamp>> {
     let before = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -792,13 +813,20 @@ fn project_sql_oracle(p: &Prepared) -> Result<Option<BTreeSet<String>>> {
         return Ok(None);
     }
     let db = p.database.as_deref().ok_or("项目SQL缺少原始数据库")?;
+    let baseline = super::snapshot::project_baseline(db);
     with_private(db, |copy| {
         let c = Connection::open_with_flags(
             copy,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(err)?;
-        let mut allowed = BTreeSet::from([super::native_orphans::logical_database_digest(&c)?]);
+        let original = match &baseline {
+            Some(digest) if super::snapshot::project_baseline(db).as_ref() == Some(digest) => {
+                digest.clone()
+            }
+            _ => super::native_orphans::logical_database_digest(&c)?,
+        };
+        let mut allowed = BTreeSet::from([original]);
         c.execute_batch("BEGIN").map_err(err)?;
         let candidates = p
             .updates
@@ -827,7 +855,7 @@ fn certify_project(
     if let Some(allowed) = allowed {
         let db = p.database.as_deref().ok_or("项目后验缺少原始数据库")?;
         let w = wal(db);
-        let before = (stamp(db)?, stamp(&w)?);
+        let before = (read_stamp(db)?, read_stamp(&w)?);
         let logical = with_private(db, |copy| {
             let c = Connection::open_with_flags(
                 copy,
@@ -836,7 +864,7 @@ fn certify_project(
             .map_err(err)?;
             super::native_orphans::logical_database_digest(&c)
         })?;
-        let after = (stamp(db)?, stamp(&w)?);
+        let after = (read_stamp(db)?, read_stamp(&w)?);
         if before != after || !allowed.contains(&logical) {
             return Err("项目数据库变化不等于原值或已核cwd SQL效果".into());
         }
@@ -848,7 +876,11 @@ fn certify_project(
         if database_files.contains(path) {
             continue;
         }
-        let after = stamp(path)?;
+        let after = if *path == p.state && published {
+            read_stamp(path)?
+        } else {
+            stamp(path)?
+        };
         if *path == p.state && published {
             let bytes = p.after.as_deref().ok_or("项目JSON发布缺少批准字节")?;
             if !after.as_ref().is_some_and(|s| {

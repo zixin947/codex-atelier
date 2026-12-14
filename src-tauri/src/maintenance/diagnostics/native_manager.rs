@@ -504,6 +504,18 @@ pub(super) struct Reviewed {
     context: Context,
 }
 pub(super) fn preview(ctx: &Context, selected: &str) -> Result<Reviewed> {
+    if selected != "all" {
+        return preview_inner(ctx, selected);
+    }
+    let mut history = atelier_maintenance_core::threads::observation::RepairHistory::default();
+    let mut reviewed =
+        history.run(|| super::snapshot::with_repair_databases(|| preview_inner(ctx, selected)))?;
+    if let Some(batch) = &mut reviewed.batch {
+        batch.history = history;
+    }
+    Ok(reviewed)
+}
+fn preview_inner(ctx: &Context, selected: &str) -> Result<Reviewed> {
     let original = snapshot(ctx)?;
     let (ordinary_report, report) = super::snapshot::with_full_observation(ctx, || {
         let ordinary = inspect::run(ctx)?;
@@ -749,10 +761,9 @@ struct Host<'a, R> {
 impl<R: Runner> Host<'_, R> {
     fn context(&self) -> HostResult<Context> {
         let mut context = self.context.clone();
-        let rows = process::list_codex_processes_matching(self.runner.as_ref(), self.processes)
+        process::check_repair_fence().map_err(|e| Error(e.to_string()))?;
+        context.desktop_running = process::repair_desktop_running(self.runner.as_ref())
             .map_err(|e| Error(e.to_string()))?;
-        context.desktop_running =
-            !rows.is_empty() || process::is_codex_app_running(self.runner.as_ref(), self.processes);
         let (runtime, proxy) = (self.read_runtime)();
         context.runtime = runtime;
         context.proxy_handle = proxy;
@@ -911,7 +922,7 @@ impl Operations<'_> {
             reason: "diagnostic repair source recovery",
             policy: core::RepairTransitionPolicy::Strict,
             writer_policy: process::ProcessPolicy::ForceCloseAll,
-            graceful_timeout: std::time::Duration::from_secs(5),
+            graceful_timeout: process::DESKTOP_QUIT_TIMEOUT,
         };
         let mut commit = |_: &core::CompletedRepair<()>, operation: &RouterOperationId| {
             let ctx = host.context().map_err(core::ManagerError::Primitive)?;
@@ -1188,7 +1199,7 @@ impl Operations<'_> {
             reason: core::REPAIR_REASON,
             policy: core::RepairTransitionPolicy::Strict,
             writer_policy: process::ProcessPolicy::ForceCloseAll,
-            graceful_timeout: std::time::Duration::from_secs(5),
+            graceful_timeout: process::DESKTOP_QUIT_TIMEOUT,
         };
         match self.run_quiet_transition(
             request,
@@ -1248,12 +1259,7 @@ pub(super) fn apply_native(
         return Ok(result);
     }
     let runner = Arc::new(process::SystemRunner::default());
-    let process_context = ProcessContext {
-        user_home: std::env::var_os("HOME").map(PathBuf::from),
-        codex_home: ctx.home.clone(),
-        sqlite_home_env: ctx.sqlite_home_env.clone(),
-        cwd: ctx.working_directory.clone(),
-    };
+    let process_context = ctx.process_context();
     apply_with_runner(ctx, reviewed, runner, &process_context, &|| {
         (
             crate::gateway::diagnostic_runtime(app),
@@ -1262,6 +1268,26 @@ pub(super) fn apply_native(
     })
 }
 fn apply_with_runner<R: Runner + Send + Sync + 'static>(
+    ctx: &Context,
+    mut reviewed: Reviewed,
+    runner: Arc<R>,
+    process_context: &ProcessContext,
+    runtime: &dyn Fn() -> (
+        Option<crate::gateway::types::RuntimeView>,
+        Option<verification::ProxyHandle>,
+    ),
+) -> Result<DiagnosticFixResult> {
+    let history = reviewed
+        .batch
+        .as_mut()
+        .map(|b| std::mem::take(&mut b.history));
+    let apply = || apply_reviewed(ctx, reviewed, runner, process_context, runtime);
+    match history {
+        Some(mut history) => history.run(|| super::snapshot::with_repair_databases(apply)),
+        None => apply(),
+    }
+}
+fn apply_reviewed<R: Runner + Send + Sync + 'static>(
     ctx: &Context,
     mut reviewed: Reviewed,
     runner: Arc<R>,
