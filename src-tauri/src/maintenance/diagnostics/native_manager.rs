@@ -838,6 +838,7 @@ struct Operations<'a> {
     backup: RefCell<Option<String>>,
     reconciled: RefCell<bool>,
     active_reconcile: RefCell<Option<native_router::ReviewedPlan>>,
+    stage: &'a dyn Fn(RepairStage),
 }
 impl Operations<'_> {
     fn batch_config(&self, ctx: &Context) -> HostResult<Option<Option<Vec<u8>>>> {
@@ -1185,6 +1186,7 @@ impl Operations<'_> {
     ) -> HostResult<core::FixResult> {
         let source = host.snapshot();
         let mut repair = |_| {
+            (self.stage)(RepairStage::Write);
             let reconciled = self
                 .reconcile(host, source.target())
                 .map_err(core::ManagerError::Primitive)?;
@@ -1254,6 +1256,22 @@ fn report_context(reviewed: &Reviewed) -> HostResult<Context> {
     Ok(reviewed.context.clone())
 }
 
+/// Stages of a running repair, reported as each one begins so the dialog follows the
+/// real work instead of a timer. Planning is the preview call; the dialog marks it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum RepairStage {
+    /// Desktop quiet window: ChatGPT asked to quit, then the writer checks.
+    Quiet,
+    /// Backups and writes of the reviewed changes.
+    Write,
+    /// Post-write verification, publication and the Desktop relaunch.
+    Settle,
+    /// The final diagnostic report.
+    Report,
+}
+pub(super) const REPAIR_STAGE_EVENT: &str = "maintenance-repair-stage";
+
 /// The only production system-runner entry. Tests call apply_with_runner using
 /// synthetic process tables and explicitly supplied temporary storage roots.
 pub(super) fn apply_native(
@@ -1267,14 +1285,25 @@ pub(super) fn apply_native(
         result.report = report(&Context::native(app)?)?;
         return Ok(result);
     }
+    use tauri::Emitter;
     let runner = Arc::new(process::SystemRunner::default());
     let process_context = ctx.process_context();
-    apply_with_runner(ctx, reviewed, runner, &process_context, &|| {
-        (
-            crate::gateway::diagnostic_runtime(app),
-            crate::gateway::diagnostic_proxy_handle(app),
-        )
-    })
+    let stage = |stage: RepairStage| {
+        let _ = app.emit(REPAIR_STAGE_EVENT, stage);
+    };
+    apply_with_runner(
+        ctx,
+        reviewed,
+        runner,
+        &process_context,
+        &|| {
+            (
+                crate::gateway::diagnostic_runtime(app),
+                crate::gateway::diagnostic_proxy_handle(app),
+            )
+        },
+        &stage,
+    )
 }
 fn apply_with_runner<R: Runner + Send + Sync + 'static>(
     ctx: &Context,
@@ -1285,12 +1314,13 @@ fn apply_with_runner<R: Runner + Send + Sync + 'static>(
         Option<crate::gateway::types::RuntimeView>,
         Option<verification::ProxyHandle>,
     ),
+    stage: &dyn Fn(RepairStage),
 ) -> Result<DiagnosticFixResult> {
     let history = reviewed
         .batch
         .as_mut()
         .map(|b| std::mem::take(&mut b.history));
-    let apply = || apply_reviewed(ctx, reviewed, runner, process_context, runtime);
+    let apply = || apply_reviewed(ctx, reviewed, runner, process_context, runtime, stage);
     match history {
         Some(mut history) => {
             let result = history.run(|| super::snapshot::with_repair_databases(apply));
@@ -1309,6 +1339,7 @@ fn apply_reviewed<R: Runner + Send + Sync + 'static>(
         Option<crate::gateway::types::RuntimeView>,
         Option<verification::ProxyHandle>,
     ),
+    stage: &dyn Fn(RepairStage),
 ) -> Result<DiagnosticFixResult> {
     if ctx.home != reviewed.home
         || ctx.app_root != reviewed.app_root
@@ -1387,6 +1418,7 @@ fn apply_reviewed<R: Runner + Send + Sync + 'static>(
         backup: RefCell::new(None),
         reconciled: RefCell::new(false),
         active_reconcile: RefCell::new(None),
+        stage,
     };
     let execution = core::HostManager::new(&host, &operations, runner, process_context, &paths)
         .repair(&reviewed.selected);
@@ -1395,6 +1427,7 @@ fn apply_reviewed<R: Runner + Send + Sync + 'static>(
         .map_err(|e| format!("{e}；修复备份与恢复记录保留"))?;
     let ctx = host.context().map_err(err)?;
     let backup_path = operations.backup.borrow().clone();
+    stage(RepairStage::Report);
     Ok(DiagnosticFixResult {
         fixed_ids: fixed.fixed_ids,
         failed_ids: fixed.failed_ids,
@@ -1482,6 +1515,7 @@ impl<R: Runner + Send + Sync + 'static> HostRepairOperations<Host<'_, R>> for Op
         host: &Host<'_, R>,
     ) -> HostResult<core::FixResult> {
         let _ = prepared; // Ticket validation pins the concrete catalog's source inputs.
+        (self.stage)(RepairStage::Write);
         self.apply_primary(host)
     }
     fn fix_postcondition(
@@ -1527,7 +1561,9 @@ impl<R: Runner + Send + Sync + 'static> HostRepairOperations<Host<'_, R>> for Op
             core::ManagerError<Error>,
         >,
     ) -> core::TransitionOutcome<(), core::ManagerError<Error>> {
+        (self.stage)(RepairStage::Quiet);
         let mut commit = |_: &core::CompletedRepair<()>, operation: &RouterOperationId| {
+            (self.stage)(RepairStage::Settle);
             let ctx = host.context().map_err(core::ManagerError::Primitive)?;
             let actual =
                 optional(&ctx.config()).map_err(|e| core::ManagerError::Primitive(Error(e)))?;

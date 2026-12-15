@@ -4,8 +4,16 @@ import Maintenance from '../src/features/maintenance/Maintenance.vue'
 import DiagnosticDialog from '../src/features/maintenance/DiagnosticDialog.vue'
 import { createDiagnosticDemo, demoZipBytes } from '../src/services/maintenanceDemoData'
 import { createMaintenanceMock } from '../src/services/maintenanceMock'
+import {
+  CELLS,
+  cellsOf,
+  needsQuietWindow,
+  progressOf,
+  stepsFor,
+} from '../src/features/maintenance/repairProgress'
 import type {
   DiagnosticReport,
+  RepairStage,
   MaintenanceSnapshot,
   MaintenancePlan,
   MaintenanceResult,
@@ -18,6 +26,7 @@ const api = vi.hoisted(() => ({
   runDiagnostics: vi.fn(),
   previewRepair: vi.fn(),
   applyRepair: vi.fn(),
+  onRepairStage: vi.fn(),
   previewDirectoryProbe: vi.fn(),
   applyDirectoryProbe: vi.fn(),
   utilitySettings: vi.fn(),
@@ -64,6 +73,7 @@ const report = (): DiagnosticReport => ({
   root: '/demo/.codex',
 })
 let wrapper: VueWrapper | undefined
+let emitStage: (stage: RepairStage) => void = () => {}
 function button(text: string) {
   const b = wrapper!.findAll('button').find((b) => b.text().includes(text))
   expect(b, `missing button ${text}`).toBeTruthy()
@@ -87,13 +97,18 @@ beforeEach(() => {
   api.preview.mockResolvedValue(structuredClone(plan))
   api.apply.mockResolvedValue(structuredClone(result))
   api.runDiagnostics.mockImplementation(async () => report())
+  api.onRepairStage.mockImplementation(async (listener: (stage: RepairStage) => void) => {
+    emitStage = listener
+    return () => (emitStage = () => {})
+  })
   api.previewRepair.mockResolvedValue({
     ticket: 'repair-ticket',
     itemIds: ['config_profile_conflict', 'thread_provider_consistency'],
     title: '全部修复预览',
     changes: ['移除旧的 profile 引用', '对齐 2 个线程的 Provider'],
     warnings: ['演示操作'],
-    requiresDesktopClosed: true,
+    // 停启由维护工具接管时，真实后端返回 false；进度步骤不能据此折叠成三步。
+    requiresDesktopClosed: false,
   })
   api.applyRepair.mockImplementation(async () => ({
     fixedIds: ['config_profile_conflict', 'thread_provider_consistency'],
@@ -294,6 +309,27 @@ describe('system diagnostic dialog', () => {
     expect(wrapper!.text()).toContain('环境与磁盘')
   })
 
+  it('shows the inspection line without a fake percentage, then reveals the rows', async () => {
+    let finish!: (value: DiagnosticReport) => void
+    api.runDiagnostics.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+    wrapper = mount(DiagnosticDialog, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.findAll('.mnt-scan-lane')).toHaveLength(4)
+    expect(wrapper.findAll('.mnt-scan-lane-name').map((name) => name.text())).toEqual([
+      '配置',
+      '认证',
+      '运行时与线程',
+      '环境与磁盘',
+    ])
+    expect(wrapper.get('.mnt-scan').text()).not.toMatch(/%/)
+    expect(wrapper.find('.mnt-groups').exists()).toBe(false)
+    finish(report())
+    await flushPromises()
+    expect(wrapper.find('.mnt-scan').exists()).toBe(false)
+    expect(wrapper.get('.mnt-groups').attributes('data-reveal')).toBe('true')
+    expect(wrapper.findAll('.mnt-item')).toHaveLength(34)
+  })
+
   it('expands a row to show its detail', async () => {
     await openDialog()
     await wrapper!.get('.mnt-item-label').trigger('click')
@@ -336,6 +372,87 @@ describe('system diagnostic dialog', () => {
     expect(wrapper!.findAll('.mnt-fix')).toHaveLength(0)
     expect(wrapper!.text()).toContain('已备份并修复 2 项')
     expect(wrapper!.findAll('.mnt-item')).toHaveLength(34)
+  })
+
+  it('drives the progress bar only from backend repair stages', async () => {
+    let finish!: (value: unknown) => void
+    api.applyRepair.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+    await openDialog()
+    await button('全部修复').trigger('click')
+    await flushPromises()
+    const steps = () => wrapper!.findAll('.mnt-step').map((s) => s.attributes('data-state'))
+    expect(wrapper!.findAll('.mnt-step-label').map((s) => s.text())).toEqual([
+      '生成计划',
+      '关闭客户端',
+      '备份写入',
+      '校验恢复',
+      '复检',
+    ])
+    expect(steps()).toEqual(['active', 'pending', 'pending', 'pending', 'pending'])
+    expect(wrapper!.findAll('.mnt-item[data-repairing]')).toHaveLength(2)
+    emitStage('quiet')
+    emitStage('write')
+    emitStage('quiet')
+    await flushPromises()
+    expect(steps()).toEqual(['done', 'done', 'active', 'pending', 'pending'])
+    expect(wrapper!.get('.mnt-rig-hint').text()).toBe('先备份原始字节，再写入修复')
+    const value = Number(wrapper!.get('[role="progressbar"]').attributes('aria-valuenow'))
+    expect(value).toBeGreaterThanOrEqual(62)
+    expect(value).toBeLessThan(76)
+    finish(await api.applyRepair.getMockImplementation()!('repair-ticket'))
+    await flushPromises()
+    expect(wrapper!.get('.mnt-progress').attributes('data-outcome')).toBe('done')
+    expect(wrapper!.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('100')
+    expect(
+      wrapper!.findAll('.mnt-counter-digit').map((digit) => digit.attributes('data-digit')),
+    ).toEqual(['1', '0', '0'])
+    expect(steps().every((state) => state === 'done')).toBe(true)
+    expect(wrapper!.findAll('.mnt-item[data-fixed]')).toHaveLength(2)
+    expect(wrapper!.findAll('.mnt-item[data-repairing]')).toHaveLength(0)
+  })
+
+  it('freezes the progress at the failed stage', async () => {
+    api.applyRepair.mockImplementationOnce(async () => {
+      emitStage('quiet')
+      throw new Error('CODEX_QUIT_BLOCKED')
+    })
+    await openDialog()
+    await button('全部修复').trigger('click')
+    await flushPromises()
+    expect(wrapper!.get('.mnt-progress').attributes('data-outcome')).toBe('failed')
+    expect(wrapper!.findAll('.mnt-step').map((s) => s.attributes('data-state'))).toEqual([
+      'done',
+      'failed',
+      'pending',
+      'pending',
+      'pending',
+    ])
+    expect(wrapper!.text()).toContain('修复未完成')
+    expect(wrapper!.text()).toContain('CODEX_QUIT_BLOCKED')
+  })
+
+  it('does not claim completion when the backend reports unfixed items', async () => {
+    api.applyRepair.mockImplementationOnce(async () => {
+      for (const stage of ['quiet', 'write', 'settle', 'report'] as const) emitStage(stage)
+      return {
+        fixedIds: ['config_profile_conflict'],
+        failedIds: ['thread_provider_consistency'],
+        details: ['组合修复失败'],
+        backupPath: '/demo/repair-backup',
+        report: report(),
+      }
+    })
+    await openDialog()
+    await button('全部修复').trigger('click')
+    await flushPromises()
+    expect(wrapper!.get('.mnt-progress').attributes('data-outcome')).toBe('failed')
+    expect(wrapper!.text()).toContain('修复未完成')
+    expect(wrapper!.text()).not.toContain('修复完成')
+    expect(wrapper!.get('.mnt-rig-hint').text()).toBe('1 项未修复成功，详情见下方修复结果')
+    expect(Number(wrapper!.get('[role="progressbar"]').attributes('aria-valuenow'))).toBeLessThan(
+      100,
+    )
+    expect(wrapper!.findAll('.mnt-item[data-fixed]')).toHaveLength(1)
   })
 
   it('keeps a newer report when an old batch result arrives', async () => {
@@ -483,5 +600,34 @@ describe('browser maintenance adapter', () => {
     const bundle = await createMaintenanceMock().exportBundle()
     expect(bundle.bytes.slice(0, 4)).toEqual([0x50, 0x4b, 3, 4])
     expect(new TextDecoder().decode(new Uint8Array(bundle.bytes))).toContain('DEMO ONLY')
+  })
+})
+
+describe('repair progress model', () => {
+  it('only lets the two residual cleanups and the directory probe skip the quiet window', () => {
+    expect(needsQuietWindow(['residual_cache', 'residual_manifest'])).toBe(false)
+    expect(needsQuietWindow(['codex_home_writable'])).toBe(false)
+    expect(needsQuietWindow(['residual_cache', 'config_toml_syntax'])).toBe(true)
+    expect(stepsFor(false).map((s) => s.id)).toEqual(['plan', 'write', 'report'])
+  })
+
+  it('creeps inside a stage without reaching the next one', () => {
+    for (const quiet of [true, false]) {
+      const steps = stepsFor(quiet)
+      steps.forEach((step, index) => {
+        expect(progressOf(steps, step.id, 0)).toBe(step.from)
+        const late = progressOf(steps, step.id, 600)
+        expect(late).toBeGreaterThan(progressOf(steps, step.id, 1))
+        expect(late).toBeLessThan(step.to)
+        if (index > 0) expect(step.from).toBe(steps[index - 1].to)
+      })
+    }
+  })
+
+  it('keeps the last cell of a station open until the backend moves on', () => {
+    for (const step of stepsFor(true)) {
+      expect(cellsOf(step, step.from)).toBe(0)
+      expect(cellsOf(step, step.to)).toBe(CELLS - 1)
+    }
   })
 })

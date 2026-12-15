@@ -31,6 +31,9 @@ export interface MaintenanceResult {
   checks: MaintenanceCheck[]
   backupPath: string | null
 }
+/** 修复执行中后端上报的阶段，顺序固定；不需要静默窗口的修复只有 write 与 report。 */
+export type RepairStage = 'quiet' | 'write' | 'settle' | 'report'
+
 export interface MaintenanceService {
   snapshot(): Promise<MaintenanceSnapshot>
   diagnose(): Promise<MaintenanceResult>
@@ -39,6 +42,8 @@ export interface MaintenanceService {
   runDiagnostics(): Promise<DiagnosticReport>
   previewRepair(itemId: string): Promise<DiagnosticRepairPlan>
   applyRepair(ticket: string): Promise<DiagnosticFixResult>
+  /** 订阅修复阶段；返回取消订阅函数。 */
+  onRepairStage(listener: (stage: RepairStage) => void): Promise<() => void>
   previewDirectoryProbe(): Promise<DiagnosticRepairPlan>
   applyDirectoryProbe(ticket: string): Promise<DiagnosticFixResult>
   utilitySettings(): Promise<MaintenanceUtilitySettings>

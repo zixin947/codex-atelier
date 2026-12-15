@@ -131,6 +131,7 @@ struct Fixture {
     ctx: Context,
     process: ProcessContext,
     runner: Arc<FakeRunner>,
+    stages: std::cell::RefCell<Vec<RepairStage>>,
 }
 impl Fixture {
     fn new(config: &str) -> Self {
@@ -163,6 +164,7 @@ impl Fixture {
             ctx,
             process,
             runner,
+            stages: Default::default(),
         }
     }
     fn apply(&self, reviewed: Reviewed) -> Result<DiagnosticFixResult> {
@@ -172,6 +174,7 @@ impl Fixture {
             self.runner.clone(),
             &self.process,
             &|| (self.ctx.runtime.clone(), self.ctx.proxy_handle.clone()),
+            &|stage| self.stages.borrow_mut().push(stage),
         )
     }
     fn gateway(&mut self) -> std::net::TcpListener {
@@ -332,6 +335,7 @@ fn all_refused_desktop_quit_never_dispatches_writes_or_relaunches() {
     let reviewed = preview(&f.ctx, "all").unwrap();
     let error = f.apply(reviewed).unwrap_err();
     assert!(error.contains("CODEX_QUIT_BLOCKED"), "{error}");
+    assert_eq!(*f.stages.borrow(), [RepairStage::Quiet]);
     let calls = f.runner.calls.lock().unwrap();
     assert_eq!(calls.iter().filter(|op| **op == Operation::QuitApp).count(), 1);
     assert!(!calls.iter().any(|op| matches!(op, Operation::OpenBundle(_))));
@@ -695,6 +699,7 @@ fn retry_rejects_a_previously_fixed_item_that_has_become_unknown_and_nonfixable(
         backup: RefCell::new(None),
         reconciled: RefCell::new(false),
         active_reconcile: RefCell::new(None),
+        stage: &|_| {},
     };
     let result = operations.apply_primary(&host).unwrap();
     assert!(result.fixed_ids.contains(&"config_third_party".into()));
@@ -980,6 +985,15 @@ fn all_entry_uses_native_batch_instead_of_combined_single_ticket_and_commits_rec
     );
     assert!(result.failed_ids.is_empty());
     assert!(toml::from_str::<toml::Value>(&fs::read_to_string(f.ctx.config()).unwrap()).is_ok());
+    assert_eq!(
+        *f.stages.borrow(),
+        [
+            RepairStage::Quiet,
+            RepairStage::Write,
+            RepairStage::Settle,
+            RepairStage::Report
+        ]
+    );
     assert!(router_intent::read(&f.ctx)
         .unwrap()
         .unwrap()
@@ -1014,6 +1028,10 @@ fn all_residual_only_batch_does_not_stop_the_fake_desktop_or_create_router_state
     assert!(!relay.join("thread-router-migrations/current.json").exists());
     assert!(!relay.join("relay-state-cache.json").exists());
     assert!(!router_intent::path(&f.ctx).exists());
+    assert_eq!(
+        *f.stages.borrow(),
+        [RepairStage::Write, RepairStage::Report]
+    );
     assert!(!relay.join("state.json").exists());
     assert!(!f
         .runner
@@ -1205,6 +1223,7 @@ fn external_wal_change_still_invalidates_batch_but_does_not_block_source_route_o
         backup: RefCell::new(None),
         reconciled: RefCell::new(false),
         active_reconcile: RefCell::new(None),
+        stage: &|_| {},
     };
     operations.apply_primary(&host).unwrap();
     let db = rusqlite::Connection::open(&db_path).unwrap();

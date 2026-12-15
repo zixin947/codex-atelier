@@ -1,5 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
-import type { MaintenanceService } from '../types/maintenance'
+import { listen } from '@tauri-apps/api/event'
+import type { MaintenanceService, RepairStage } from '../types/maintenance'
 import { createMaintenanceMock } from './maintenanceMock'
 
 export const maintenanceService: MaintenanceService = isTauri()
@@ -7,6 +8,8 @@ export const maintenanceService: MaintenanceService = isTauri()
       runDiagnostics: () => invoke('maintenance_run_diagnostics'),
       previewRepair: (itemId) => invoke('maintenance_preview_repair', { itemId }),
       applyRepair: (ticket) => invoke('maintenance_apply_repair', { ticket, confirmed: true }),
+      onRepairStage: (listener) =>
+        listen<RepairStage>('maintenance-repair-stage', (event) => listener(event.payload)),
       previewDirectoryProbe: () => invoke('maintenance_preview_directory_probe'),
       applyDirectoryProbe: (ticket) =>
         invoke('maintenance_apply_directory_probe', { ticket, confirmed: true }),
@@ -23,4 +26,4 @@ export const maintenanceService: MaintenanceService = isTauri()
       preview: (action) => invoke('maintenance_preview', { action }),
       apply: (ticket) => invoke('maintenance_apply', { ticket, confirmed: true }),
     }
-  : createMaintenanceMock()
+  : createMaintenanceMock({ repairStageDelayMs: 900 })

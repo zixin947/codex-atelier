@@ -7,6 +7,7 @@ import type {
   MaintenanceService,
   DiagnosticReport,
   DiagnosticRepairPlan,
+  RepairStage,
 } from '../types/maintenance'
 
 type Operation =
@@ -30,6 +31,8 @@ export interface MaintenanceMockOptions {
   backupCount?: number
   orphanProfiles?: number
   failures?: Partial<Record<Operation, string>>
+  /** 演示检测与修复每个阶段停留的毫秒数；0 表示立即完成（测试默认）。 */
+  repairStageDelayMs?: number
 }
 
 // Browser-only state. No file, credential, process or network access.
@@ -46,6 +49,14 @@ export function createMaintenanceMock(options: MaintenanceMockOptions = {}): Mai
   let imageCompat = false
   const imageTickets = new Map<string, { enabled: boolean; previous: boolean }>()
   let diagnosticEndpoint: string | null = null
+  const stageDelay = options.repairStageDelayMs ?? 0
+  const stageListeners = new Set<(stage: RepairStage) => void>()
+  const pause = () =>
+    stageDelay > 0 ? new Promise<void>((done) => setTimeout(done, stageDelay)) : undefined
+  async function stage(value: RepairStage) {
+    stageListeners.forEach((listener) => listener(value))
+    await pause()
+  }
   const report = (): DiagnosticReport => ({
     mode: 'demo',
     items: structuredClone(diagnosticItems),
@@ -92,10 +103,13 @@ export function createMaintenanceMock(options: MaintenanceMockOptions = {}): Mai
   return {
     async runDiagnostics() {
       fail('runDiagnostics')
+      await pause()
+      await pause()
       return report()
     },
     async previewRepair(itemId) {
       fail('previewRepair')
+      await pause()
       const items = diagnosticItems.filter(
         (i) => i.fixable && i.status !== 'ok' && (itemId === 'all' || i.id === itemId),
       )
@@ -117,6 +131,11 @@ export function createMaintenanceMock(options: MaintenanceMockOptions = {}): Mai
       repairTickets.delete(ticket)
       if (!pending || pending.revision !== diagnosticRevision)
         throw new Error('预览已过期，请重新预览。')
+      const quietFree = ['residual_cache', 'residual_manifest']
+      const stages: RepairStage[] = pending.plan.itemIds.every((id) => quietFree.includes(id))
+        ? ['write', 'report']
+        : ['quiet', 'write', 'settle', 'report']
+      for (const value of stages) await stage(value)
       diagnosticRevision++
       diagnosticItems = diagnosticItems.map((i) =>
         pending.plan.itemIds.includes(i.id)
@@ -130,6 +149,10 @@ export function createMaintenanceMock(options: MaintenanceMockOptions = {}): Mai
         backupPath: '/demo/maintenance/diagnostic-backup',
         report: report(),
       }
+    },
+    async onRepairStage(listener) {
+      stageListeners.add(listener)
+      return () => void stageListeners.delete(listener)
     },
     async previewDirectoryProbe() {
       fail('previewDirectoryProbe')

@@ -147,17 +147,6 @@
   flex-direction: column;
   gap: 14px;
 }
-.maintenance .mnt-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 32px 0;
-  color: var(--muted);
-}
-.maintenance .mnt-loading svg {
-  color: var(--signal);
-}
 
 .maintenance .mnt-clear {
   display: flex;
@@ -208,6 +197,348 @@
   from {
     opacity: 0;
     transform: translateY(6px);
+  }
+}
+
+/* 检测与修复面板：检修产线。
+   动效只用两条曲线：--mech 慢起硬停（闸门、擦除、工位牌），--snap 快起落位（行入场）。
+   不用发光、脉冲、弹跳和粒子；循环动画只有「正在作业」的传送带与走格，完成即停。 */
+.maintenance .mnt-dialog {
+  --mech: cubic-bezier(0.72, 0, 0.9, 0.7);
+  --snap: cubic-bezier(0.16, 1, 0.3, 1);
+  --figure: 'DIN Condensed', 'Avenir Next Condensed', var(--font-data);
+}
+.maintenance .mnt-rig {
+  --tag: var(--signal);
+  position: relative;
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  background: var(--screen);
+  animation: mnt-shutter 380ms var(--mech) both;
+}
+.maintenance .mnt-progress[data-outcome='done'] {
+  --tag: var(--positive);
+}
+.maintenance .mnt-progress[data-outcome='failed'] {
+  --tag: var(--negative);
+  border-color: var(--negative-line);
+}
+
+/* 竖签：英文工序名旋转排布，下半截是作业警示斜纹。 */
+.maintenance .mnt-rig-tag {
+  display: grid;
+  grid-template-rows: auto minmax(14px, 1fr);
+  gap: 10px;
+  padding-top: 12px;
+  background: var(--tag);
+  color: var(--on-signal);
+  transition: background-color 0ms 180ms;
+}
+.maintenance .mnt-rig-tag span {
+  justify-self: center;
+  font: 700 17px/1 var(--figure);
+  letter-spacing: 0.08em;
+  writing-mode: vertical-rl;
+}
+.maintenance .mnt-rig-tag::after {
+  background: repeating-linear-gradient(-45deg, var(--on-signal) 0 6px, transparent 6px 12px);
+  content: '';
+}
+.maintenance .mnt-progress[data-outcome='done'] .mnt-rig-tag::after {
+  visibility: hidden;
+}
+
+.maintenance .mnt-rig-body {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  padding: 14px 16px 14px;
+}
+.maintenance .mnt-rig-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.maintenance .mnt-rig-title {
+  margin: 0;
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+/* 状态说明随阶段更换，逐格打出。 */
+.maintenance .mnt-rig-hint {
+  min-height: 1.6em;
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  animation: mnt-teletype 320ms steps(16) both;
+}
+.maintenance .mnt-rig-hint::before {
+  margin-right: 6px;
+  color: var(--signal);
+  font-family: var(--font-data);
+  content: '//';
+}
+.maintenance .mnt-progress[data-outcome='failed'] .mnt-rig-hint {
+  color: var(--negative);
+}
+.maintenance .mnt-progress[data-outcome='failed'] .mnt-rig-hint::before {
+  color: inherit;
+}
+
+/* 读数：补零大号数字，右下小号单位与用时。 */
+.maintenance .mnt-figure {
+  display: grid;
+  flex: 0 0 auto;
+  grid-template-columns: auto auto;
+  align-items: end;
+  column-gap: 5px;
+  color: var(--ink);
+}
+.maintenance .mnt-figure-value {
+  font: 700 46px/1 var(--figure);
+  font-variant-numeric: tabular-nums;
+}
+.maintenance .mnt-figure-side {
+  display: grid;
+  gap: 3px;
+  padding-bottom: 7px;
+  color: var(--muted);
+  font: 11px/1.1 var(--font-data);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.maintenance .mnt-figure-side b {
+  color: var(--signal);
+  font-size: 13px;
+}
+.maintenance .mnt-counter {
+  display: inline-flex;
+  height: 1em;
+  overflow: hidden;
+}
+.maintenance .mnt-counter-digit {
+  width: 0.46em;
+}
+.maintenance .mnt-counter-digit[data-lead] {
+  color: var(--rule);
+}
+.maintenance .mnt-counter-reel {
+  display: block;
+  transition: transform 180ms var(--mech);
+}
+.maintenance .mnt-counter-reel i {
+  display: block;
+  height: 1em;
+  font-style: normal;
+  line-height: 1.16;
+  text-align: center;
+}
+
+/* 工位：编号、状态、八格进度、名称。工位牌（::before）从左侧推入当前工位，
+   工序完成后从右侧推出，连起来看是同一块牌沿产线传到下一站。 */
+.maintenance .mnt-progress-steps {
+  display: grid;
+  grid-template-columns: repeat(var(--steps), minmax(0, 1fr));
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.maintenance .mnt-step {
+  position: relative;
+  display: grid;
+  gap: 7px;
+  padding: 8px 9px 9px;
+  isolation: isolate;
+  background: var(--surface);
+  color: var(--muted);
+  clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 0 100%);
+  animation: mnt-power 200ms steps(2) both;
+  animation-delay: calc(var(--n) * 55ms + 220ms);
+}
+.maintenance .mnt-step::before {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--signal);
+  transform: scaleX(0);
+  transform-origin: left;
+  content: '';
+  transition: transform 260ms var(--mech);
+}
+.maintenance .mnt-step[data-state='pending'] {
+  background:
+    repeating-linear-gradient(-45deg, var(--hairline) 0 1px, transparent 1px 7px), var(--screen);
+  color: var(--faint);
+}
+.maintenance .mnt-step[data-state='active'],
+.maintenance .mnt-step[data-state='failed'] {
+  color: var(--on-signal);
+}
+.maintenance .mnt-step[data-state='active']::before,
+.maintenance .mnt-step[data-state='failed']::before {
+  transform: scaleX(1);
+}
+.maintenance .mnt-step[data-state='failed']::before {
+  background: var(--negative);
+}
+.maintenance .mnt-step[data-state='done']::before {
+  transform-origin: right;
+}
+/* 文字等黄牌扫过一半再换色，避免浅字压在黄底上。 */
+.maintenance :is(.mnt-step, .mnt-step-top b, .mnt-step-label, .mnt-step-cells i) {
+  transition:
+    color 0ms 170ms,
+    background-color 0ms 170ms;
+}
+.maintenance .mnt-step-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 10.5px;
+}
+.maintenance .mnt-step-top b {
+  font: 700 17px/1 var(--figure);
+}
+.maintenance .mnt-step[data-state='done'] .mnt-step-top b {
+  color: var(--signal);
+}
+.maintenance .mnt-step-cells {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 2px;
+  height: 9px;
+}
+.maintenance .mnt-step-cells i {
+  background: currentColor;
+  opacity: 0.2;
+}
+.maintenance .mnt-step-cells i[data-on] {
+  opacity: 1;
+}
+.maintenance .mnt-step[data-state='done'] .mnt-step-cells i {
+  background: var(--signal);
+}
+/* 未走完的格子依次点亮一格，表示本工位正在作业。 */
+.maintenance .mnt-step[data-state='active'] .mnt-step-cells i:not([data-on]) {
+  animation: mnt-cell 880ms steps(1) infinite;
+  animation-delay: calc(var(--c) * 110ms - 880ms);
+}
+.maintenance .mnt-step-label {
+  color: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.maintenance .mnt-step[data-state='done'] .mnt-step-label {
+  color: var(--ink);
+}
+
+/* 检测：四条传送带按节拍送料，物料过闸后由灰转黄。检测没有分段事件，不显示百分比。 */
+.maintenance .mnt-scan-lanes {
+  --label: 132px;
+  --gate: 62%;
+  position: relative;
+  display: grid;
+  margin: 0;
+  padding: 7px 0;
+  list-style: none;
+}
+.maintenance .mnt-scan-lanes li {
+  display: grid;
+  grid-template-columns: 26px calc(var(--label) - 26px) minmax(0, 1fr);
+  align-items: center;
+  height: 27px;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  animation: mnt-power 200ms steps(2) both;
+  animation-delay: calc(var(--n) * 55ms + 220ms);
+}
+.maintenance .mnt-scan-lanes li > b {
+  color: var(--signal);
+  font: 700 16px/1 var(--figure);
+}
+.maintenance .mnt-scan-lane {
+  position: relative;
+  height: 17px;
+  border-bottom: 1px solid var(--rule);
+}
+.maintenance .mnt-scan-lane::before,
+.maintenance .mnt-scan-lane::after {
+  position: absolute;
+  inset: 0 0 4px;
+  background: linear-gradient(90deg, var(--piece) 12px, transparent 12px) 0 0 / 18px 100%;
+  content: '';
+  animation: mnt-convey 620ms infinite;
+  animation-delay: calc(var(--n) * 80ms);
+}
+.maintenance .mnt-scan-lane::before {
+  --piece: var(--rule);
+  clip-path: inset(0 calc(100% - var(--gate)) 0 0);
+}
+.maintenance .mnt-scan-lane::after {
+  --piece: var(--signal);
+  clip-path: inset(0 0 0 var(--gate));
+}
+/* 检测闸：贯穿四条带的竖线，上下各一枚三角标。 */
+.maintenance .mnt-scan-lanes::after {
+  position: absolute;
+  inset: 0 auto 0 calc(var(--label) + (100% - var(--label)) * 0.62 - 5px);
+  width: 10px;
+  background:
+    linear-gradient(var(--ink), var(--ink)) 50% 0 / 2px 100% no-repeat,
+    conic-gradient(from -45deg at 50% 100%, var(--ink) 90deg, transparent 0) 50% 100% / 10px 5px
+      no-repeat,
+    conic-gradient(from 135deg at 50% 0, var(--ink) 90deg, transparent 0) 50% 0 / 10px 5px no-repeat;
+  content: '';
+}
+
+@keyframes mnt-shutter {
+  from {
+    clip-path: inset(0 0 100% 0);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+@keyframes mnt-teletype {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+@keyframes mnt-power {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes mnt-cell {
+  0% {
+    opacity: 0.85;
+  }
+  12.5%,
+  100% {
+    opacity: 0.2;
+  }
+}
+@keyframes mnt-convey {
+  0% {
+    background-position: 0 0;
+    animation-timing-function: cubic-bezier(0.72, 0, 0.9, 0.7);
+  }
+  45%,
+  100% {
+    background-position: 18px 0;
   }
 }
 
@@ -283,6 +614,91 @@
   font: 11.5px/1.6 var(--font-data);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* 检测结果到达：各行依次落位；异常行先以整块状态色出现，再收回到左侧色条。
+   覆盖层的静止状态都是已收回，减少动效时动画被禁用也不会盖住文字。 */
+.maintenance .mnt-item {
+  position: relative;
+}
+.maintenance .mnt-groups[data-reveal] .mnt-item,
+.maintenance .mnt-groups[data-reveal] .mnt-group-label {
+  animation: mnt-row-in 300ms var(--snap) both;
+  animation-delay: calc(var(--i) * 24ms);
+}
+.maintenance .mnt-item[data-status='warning'] {
+  --alert: var(--caution);
+}
+.maintenance .mnt-item[data-status='error'] {
+  --alert: var(--negative);
+}
+.maintenance
+  .mnt-groups[data-reveal]
+  .mnt-item:is([data-status='warning'], [data-status='error'])::after {
+  position: absolute;
+  inset: 0;
+  background: var(--alert);
+  transform: scaleX(0);
+  transform-origin: left;
+  content: '';
+  pointer-events: none;
+  animation: mnt-retract 320ms var(--mech) both;
+  animation-delay: calc(var(--i) * 24ms + 260ms);
+}
+
+/* 修复中的行：黄色色条加底部传送带；修复成功的行由绿色闸门从左推到右。 */
+.maintenance .mnt-item[data-repairing] {
+  background: var(--signal-wash);
+  box-shadow: inset 2px 0 0 var(--signal);
+}
+.maintenance .mnt-item[data-repairing] .mnt-item-icon {
+  color: var(--signal);
+}
+.maintenance .mnt-item[data-repairing]::after {
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--signal) 12px, transparent 12px) 0 0 / 18px 100%;
+  content: '';
+  pointer-events: none;
+  animation: mnt-convey 620ms infinite;
+}
+.maintenance .mnt-item[data-fixed] {
+  box-shadow: inset 2px 0 0 var(--positive);
+}
+.maintenance .mnt-item[data-fixed]::after {
+  position: absolute;
+  inset: 0;
+  background: var(--positive);
+  clip-path: inset(0 0 0 100%);
+  content: '';
+  pointer-events: none;
+  animation: mnt-gate 640ms both;
+}
+@keyframes mnt-row-in {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+}
+@keyframes mnt-retract {
+  from {
+    transform: none;
+  }
+}
+@keyframes mnt-gate {
+  0% {
+    clip-path: inset(0 100% 0 0);
+    animation-timing-function: cubic-bezier(0.72, 0, 0.9, 0.7);
+  }
+  45%,
+  55% {
+    clip-path: inset(0);
+    animation-timing-function: cubic-bezier(0.72, 0, 0.9, 0.7);
+  }
+  100% {
+    clip-path: inset(0 0 0 100%);
+  }
 }
 
 .maintenance .mnt-log {
