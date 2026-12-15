@@ -37,3 +37,6 @@ zstd = "0.14.3"
 cockpit-session-compat = { path = "crates/cockpit-session-compat" }
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+# The history scan lives in maintenance-core; unoptimized it takes ~54 s instead of ~4 s.
+[profile.dev.package."*"]
+opt-level = 3
