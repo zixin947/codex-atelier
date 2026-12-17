@@ -238,6 +238,8 @@ export interface AgentOption {
   label?: string
   note?: string
   group?: string
+  /* 有值表示这是引擎里的模型（经本机网关）；没有则是 Agent 自带的模型。 */
+  ref?: string
 }
 
 export interface AgentField {
@@ -261,12 +263,41 @@ export interface EngineAgent {
   appBack?: boolean
   cliMissing?: boolean
   failover?: boolean
-  models?: { shown: number; listed: number }
+  added?: boolean
+  models?: { shown: number; listed: number; by?: { name: string; n: number }[] }
+}
+
+/* Agent 列表的排列：引擎设置里记录的顺序与手动隐藏，只影响本页显示，不改 Agent 配置。 */
+export interface AgentArrangement {
+  agentOrder?: string[]
+  agentsHidden?: string[]
+  agentsShown?: string[]
 }
 
 export interface AgentsState {
   agents: EngineAgent[]
   connected?: { how?: string }
+  settings?: AgentArrangement
+  served?: number
+}
+
+/* 本机命令行与桌面应用的版本，`agents/cli` 返回；查得慢的稍后补齐。 */
+export interface AgentCli {
+  version?: string
+  app?: string
+  offPath?: boolean
+}
+
+export interface AgentCliState {
+  agents: Record<string, AgentCli>
+  pending?: boolean
+}
+
+/* 本机没有、引擎认识的 Agent，附官方安装命令，`agents/install` 返回。 */
+export interface AgentInstall {
+  id: string
+  name: string
+  commands: { via: string; command: string }[]
 }
 
 export interface FileChange {

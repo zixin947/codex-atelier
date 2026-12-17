@@ -26,7 +26,7 @@
 
 ### 路由展示
 
-模型与连接、供应商、路由、路由组、网关与主工作台是 Atelier 自己的 Vue 页面（`src/features/`），只经 `engine_request` 调用引擎的 `/api/` 接口，不含 magpie 的界面代码、样式或排版。「路由」页的蓝图为 Atelier 自绘 SVG，读取引擎的 `gateway/trace` 与 `gateway/history`。
+模型与连接、供应商、路由、路由组、网关与主工作台是 Atelier 自己的 Vue 页面（`src/features/`），只经 `engine_request` 调用引擎的 `/api/` 接口，不含 magpie 的界面代码或样式。其中「模型与连接」按用户要求参照了 magpie Agent 页的交互结构（行内选模型与接入开关、详情就地展开、批量隐藏；Agent 列表为页面主体，在用的排前，其余可接入的直接列出），代码与样式为 Atelier 自写。「路由」页的蓝图为 Atelier 自绘 SVG，读取引擎的 `gateway/trace` 与 `gateway/history`。
 
 引擎控制台（`/gateway/console`）原样转发 magpie 自带管理页，Atelier 只注入三处：品牌文案替换（`src/features/console/console-branding.js`）、深色配色变量（`console-palette.css`）与 ChatGPT 用量范围限定（`console-chatgpt-scope.js`）。页面内容、布局与功能均来自上游，版权与许可见上一节。早期移植 `routing.css` 片段的 `Routing.vue` 及其许可副本已删除。
 

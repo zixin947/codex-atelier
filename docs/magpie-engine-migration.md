@@ -7,7 +7,7 @@
 - **数据通道**：`src-tauri/src/gateway/management.rs` 提供 `engine_ready` 与 `engine_request(method, path, body)`。只放行 `/api/` 下的 GET 与 POST，拒绝 `..`、`%2e`、反斜杠和片段，转发前在 Rust 侧附加 `magpie_web_<port>` Cookie 与回环 Origin；页面拿不到管理密钥。地址校验与原生协议共用 `credentials()`。
 - **启动**：前端 `ensureEngine()` 先查 `engine_ready`，读不到才调 `gateway_start({ management: true })`（原参数名 `original_ui`）。并发进入只启动一次，失败停在错误态由用户重试，不写 `~/.codex/config.toml`。
 - **保存语义**：引擎的 `provider/save` 与 `groups/save` 按整条记录覆盖。`providerSaveBody` 带回所有「缺省即清空」的字段；`groupSaveBody` 回传整组并只去掉引擎派生字段，规则、分类器、权重等页面未编辑的字段原样保留。
-- **页面**：供应商（接入目录 / 自定义接口探测 / 订阅登录 / 从其他应用导入，密钥、模型、调度）、路由组（成员、调度、模板、默认值）、网关（端点、调用方密钥、局域网开关、最近调用）、模型与连接（接入前确认、断开前列出 `agents/preview` 的恢复内容、模型与推理强度选择、优雅重启）、路由（自绘蓝图、实时 `gateway/trace` 长轮询、历史）、主工作台（经 `atelier-chatgpt/` 适配接口）。
+- **页面**：供应商（接入目录 / 自定义接口探测 / 订阅登录 / 从其他应用导入，密钥、模型、调度）、路由组（成员、调度、模板、默认值）、网关（端点、调用方密钥、局域网开关、最近调用）、模型与连接（交互结构参照原版 Agent 页：Agent 列表为主体，在用的排前、可接入的直接列出，只折叠暂不能接入与已隐藏的；行内选模型与开关、详情就地展开、批量隐藏、安装清单；接入与未接入时选模型先确认，断开前列出 `agents/preview` 的恢复内容，优雅重启）、路由（自绘蓝图、实时 `gateway/trace` 长轮询、历史）、主工作台（经 `atelier-chatgpt/` 适配接口）。
 - **引擎控制台**：`/gateway/console?view=…` 嵌入原版管理页，承接本次未重建的长尾功能（资源库、脱敏、插件、会话、设置、规则编辑器、供应商高级字段、用量页的热力图与调优应用等）。保留原生协议的 Origin / Sec-Fetch 拒绝、插件 CSP 与 `nosniff`，只注入品牌文案、深色配色与 ChatGPT 用量范围限定。
 - **验证**：类型检查、前端 21 个文件 133 项、Rust 617 项（4 项忽略）通过；隔离沙箱引擎（合成上游与合成 `~/.codex`）上实测供应商与路由组保存的字段透传、Agent 接入→选模型→断开后配置恢复、路由实时与历史。桌面开发版未逐页点验。
 
