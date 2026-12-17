@@ -1,5 +1,6 @@
 mod engine;
 pub(crate) mod oauth;
+pub(crate) mod management;
 pub(crate) mod original_ui;
 mod plan_bridge;
 mod routing;
@@ -387,24 +388,24 @@ pub async fn gateway_profile_select(
 pub async fn gateway_start(
     app: tauri::AppHandle,
     state: State<'_, GatewayState>,
-    original_ui: Option<bool>,
+    management: Option<bool>,
 ) -> Result<Snapshot, String> {
     let g = state.get(&app)?;
     g.idle()?;
     let mut bridge = g.plan_bridge.lock().await;
     let c = g.store.read()?;
-    // 管理页初始化与转发接入是两条路径，`original_ui` 走前一条：
-    // 只启动原版管理界面所需的本机引擎（127.0.0.1 + 随机密钥），不写 ~/.codex/config.toml、
+    // 管理服务初始化与转发接入是两条路径，`management` 走前一条：
+    // 只启动 Atelier 页面与引擎控制台所需的本机引擎（127.0.0.1 + 随机密钥），不写 ~/.codex/config.toml、
     // 不注入供应商与路由组，也不启动 plan_bridge，因此不会接管或改道 Codex 的请求。
     // discoverAccounts 只让内核「读取」已登录账号用于展示；所有会写回登录态的操作仍由
-    // 用户在管理页显式触发。把 Codex 指向本地网关只在 gateway_launch_desktop 中发生，
+    // 用户在页面上显式触发。把 Codex 指向本地网关只在 gateway_launch_desktop 中发生，
     // 且仅作用于由 Atelier 新启动的进程。
-    if original_ui.unwrap_or(false) {
+    if management.unwrap_or(false) {
         g.engine.start(serde_json::json!({"originalUI":true,"port":c.settings.port,"providers":[],"groups":[],"settings":{},"discoverAccounts":true}))?;
         return g.snapshot();
     }
     let mut extra = g.engine.configuration()?["configuration"].clone();
-    if original_ui.unwrap_or(false) {
+    if management.unwrap_or(false) {
         extra["discoverAccounts"] = serde_json::json!(true);
     }
     let plan = plan_bridge::start(
@@ -715,13 +716,4 @@ pub fn gateway_engine_configuration_save(
     g.idle()?;
     g.engine
         .save_configuration(configuration, &expected_revision)
-}
-
-#[tauri::command]
-pub fn gateway_original_ui(
-    app: tauri::AppHandle,
-    state: State<'_, GatewayState>,
-) -> Result<String, String> {
-    state.get(&app)?.engine.management_url()?;
-    Ok("magpie://localhost/?view=agents".into())
 }

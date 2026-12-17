@@ -6,7 +6,12 @@ import DesktopPets from '../features/desktop-pets/DesktopPets.vue'
 import BehaviorPlugins from '../features/plugins/BehaviorPlugins.vue'
 import Accounts from '../features/accounts/Accounts.vue'
 import OfficialAccounts from '../features/accounts/OfficialAccounts.vue'
-import NativeModels from '../features/connections/NativeModels.vue'
+import Connections from '../features/connections/Connections.vue'
+import Providers from '../features/providers/Providers.vue'
+import Routing from '../features/routing/Routing.vue'
+import RoutingGroups from '../features/routing-groups/RoutingGroups.vue'
+import Gateway from '../features/gateway/Gateway.vue'
+import EngineConsole from '../features/console/EngineConsole.vue'
 
 /* 正式页面全部走真实管理能力。演示扩展、演示诊断与规划中人设已从导航移除，
    旧链接统一落到各自最接近的真实页面，未知路径回首页。 */
@@ -37,31 +42,12 @@ export const router = createRouter({
     { path: '/plugins', component: BehaviorPlugins, meta: { night: true } },
     { path: '/accounts', component: Accounts, meta: { night: true } },
     { path: '/accounts/official', component: OfficialAccounts, meta: { night: true } },
-    {
-      path: '/connections',
-      component: NativeModels,
-      props: { view: 'agents', title: '模型与连接' },
-      meta: { night: true },
-    },
-    {
-      path: '/providers',
-      component: NativeModels,
-      props: { view: 'providers', title: '供应商' },
-      meta: { night: true },
-    },
-    { path: '/routing', component: NativeModels, props: { view: 'routing', title: '路由' } },
-    {
-      path: '/routing-groups',
-      component: NativeModels,
-      props: { view: 'groups', title: '路由组' },
-      meta: { night: true },
-    },
-    {
-      path: '/gateway',
-      component: NativeModels,
-      props: { view: 'gateway', title: '网关' },
-      meta: { night: true },
-    },
+    { path: '/connections', component: Connections, meta: { night: true } },
+    { path: '/providers', component: Providers, meta: { night: true } },
+    { path: '/routing', component: Routing, meta: { night: true } },
+    { path: '/routing-groups', component: RoutingGroups, meta: { night: true } },
+    { path: '/gateway', component: Gateway, meta: { night: true } },
+    { path: '/gateway/console', component: EngineConsole, meta: { night: true } },
     { path: '/maintenance', component: Maintenance, meta: { night: true } },
     { path: '/planned/history', redirect: '/threads' },
     { path: '/planned/accounts', redirect: '/accounts' },

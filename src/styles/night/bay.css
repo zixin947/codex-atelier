@@ -1,0 +1,212 @@
+/* 夜航舱室「机架 + 检修台」布局：左侧一列可选对象，右侧一块详情。
+   供应商、路由组、模型与连接共用这一套排版；窄窗时机架移到上方。 */
+
+.night .n-bay {
+  display: grid;
+  grid-template-columns: minmax(260px, 320px) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+@media (max-width: 1180px) {
+  .night .n-bay {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 机架 */
+.night .n-rack {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.night .n-rack-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 42px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--hairline);
+}
+.night .n-rack-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.night .n-rack-list > li {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+}
+.night .n-rack-list > li + li {
+  border-top: 1px solid var(--hairline);
+}
+.night .n-rack-row {
+  display: grid;
+  flex: 1;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 56px;
+  padding: 8px 12px;
+  border: 0;
+  border-left: 2px solid transparent;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+}
+.night .n-rack-row:hover {
+  background: #e8ebe108;
+}
+.night .n-rack-row[aria-current='true'] {
+  border-left-color: var(--signal);
+  background: var(--signal-wash);
+}
+.night .n-rack-row:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.night .n-rack-row .name,
+.night .n-rack-row .sub {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.night .n-rack-row .name {
+  font-size: 13px;
+  font-weight: 600;
+}
+.night .n-rack-row .sub {
+  color: var(--muted);
+  font-size: 11px;
+}
+.night .n-rack-row .tail {
+  color: var(--muted);
+  font-size: 11px;
+  text-align: right;
+  white-space: nowrap;
+}
+@media (max-width: 1180px) {
+  .night .n-rack-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 1px;
+    max-height: 232px;
+    overflow-y: auto;
+    background: var(--hairline);
+  }
+  .night .n-rack-list > li,
+  .night .n-rack-list > li + li {
+    border-top: 0;
+    background: var(--surface);
+  }
+}
+
+/* 检修台 */
+.night .n-bench {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.night .n-bench-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--hairline);
+}
+.night .n-bench-head > .title {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.night .n-bench-head h2 {
+  margin: 0;
+  overflow: hidden;
+  font-size: 18px;
+  text-overflow: ellipsis;
+}
+.night .n-bench-head .sub {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.night .n-bench-head > .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.night .n-bench > .n-tabs {
+  padding: 0 10px;
+}
+.night .n-bench-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  padding: 18px;
+}
+
+/* 分区标题：左侧黄条 + 中文名，右侧放本区操作 */
+.night .n-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.night .n-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-height: 30px;
+}
+.night .n-section-head h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.night .n-section-head h3::before {
+  content: '';
+  width: 3px;
+  height: 14px;
+  background: var(--signal);
+}
+.night .n-section-head .aside {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.night .n-help {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.night .n-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px 16px;
+}
+.night .n-form-grid > .wide {
+  grid-column: 1 / -1;
+}
+.night .n-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* 标识与路径保持原样大小写 */
+.night .n-label.n-num {
+  text-transform: none;
+  letter-spacing: 0.04em;
+}

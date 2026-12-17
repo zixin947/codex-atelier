@@ -1,4 +1,5 @@
-//! Transports the unchanged upstream page through an authenticated native scheme.
+//! 引擎控制台：经已认证的原生协议转发引擎自带的管理页，供 Atelier 页面未覆盖的高级设置使用。
+//! 只做品牌文案替换、深色配色变量和 ChatGPT 用量范围限定，不改动原页面的布局。
 use super::GatewayState;
 use tauri::{
     http::{Request, Response},
@@ -72,41 +73,19 @@ async fn forward(
             .headers()
             .get("origin")
             .is_some_and(|value| value == "null");
-    let styled = request.uri().path() == "/"
-        && url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
-            .any(|(key, value)| key == "atelierStyle" && (value == "endfield" || value == "night"));
-    // 夜航舱室深色皮肤：在原有皮肤之上只换配色变量；路由页仍用 endfield 浅色蓝图。
-    let night = styled
-        && url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
-            .any(|(key, value)| key == "atelierStyle" && value == "night");
-    let blueprint = styled
-        && url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).any(|(k,v)| k == "view" && v == "routing")
-        && !url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).any(|(k,v)| k == "atelierBlueprint" && v == "off");
-    let content_only = request.uri().path() == "/"
-        && url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
-            .any(|(key, value)| key == "atelierContent" && value == "1");
     let branded = request.uri().path() == "/";
     let branded_asset = request.uri().path() == "/plugins/gateway/client.js";
-    let routing_asset = request.uri().path() == "/plugins/routing/client.js";
-    let decorated = styled || content_only || branded || branded_asset || routing_asset;
-    let chatgpt_usage = request.uri().path() == "/"
+    let decorated = branded || branded_asset;
+    let chatgpt_usage = branded
         && url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
             .any(|(key, value)| key == "atelierUsage" && value == "chatgpt");
-    let mut target = url::Url::parse(address).map_err(|_| "原版管理页地址无效。")?;
-    if target.scheme() != "http"
-        || target.host_str() != Some("127.0.0.1")
-        || target.port().is_none()
-    {
-        return Err("原版管理页必须由本机引擎提供。".into());
-    }
-    let key = target
-        .query_pairs()
-        .find(|(name, _)| name == "k")
-        .map(|(_, value)| value.into_owned())
-        .ok_or("管理页认证材料缺失。")?;
-    let cookie = format!("magpie_web_{}={key}", target.port().unwrap());
-    let origin = target.origin().ascii_serialization();
-    let secure_origin = format!("https://127.0.0.1:{}", target.port().unwrap());
+    let super::management::Credentials {
+        url: mut target,
+        cookie,
+        origin,
+        port,
+    } = super::management::credentials(address)?;
+    let secure_origin = format!("https://127.0.0.1:{port}");
     target.set_path(request.uri().path());
     target.set_query(request.uri().query());
     let mut outgoing = client.request(request.method().clone(), target);
@@ -197,78 +176,38 @@ async fn forward(
             .replace("\"magpie\"", "\"atelier\"")
             .into_bytes();
     }
-    if routing_asset {
-        let source = String::from_utf8(bytes).map_err(|_| "路由页面不是 UTF-8。")?;
-        let anchor = "function curve(x0, y0, mx, x3, y3) {";
-        if source.matches(anchor).count() != 1 {
-            return Err("路由绘图接口已变化，无法应用蓝图样式。".into());
-        }
-        bytes = source.replacen(anchor, &format!("{anchor}\n{}", include_str!("../../../src/features/connections/native-routing-path.js")), 1).into_bytes();
-        response = response.header("Cache-Control", "no-store");
-    }
-    if (decorated || chatgpt_usage) && html {
+    if branded && html {
         let mut page = String::from_utf8(bytes).map_err(|_| "原版页面不是 UTF-8。")?;
-        if branded {
-            page = page
-                .replace("<title>magpie</title>", "<title>Atelier</title>")
-                .replacen(
-                    "<script src=\"start.js",
-                    &format!(
-                        "<script>{}</script><script src=\"start.js",
-                        include_str!("../../../src/features/connections/native-branding.js")
-                    ),
-                    1,
-                );
-        }
-        if styled {
-            page = page.replacen("</head>", &format!("<script>{}</script></head>", include_str!("../../../src/features/connections/native-routing-detail.js")), 1);
-        }
-        let mut css = String::new();
-        if styled {
-            css.push_str(include_str!(
-                "../../../src/features/connections/native-theme.css"
-            ));
-            css.push_str(include_str!(
-                "../../../src/features/connections/native-routing.css"
-            ));
-        }
-        if night {
-            css.push_str(include_str!(
-                "../../../src/features/connections/native-night.css"
-            ));
-        }
-        if content_only {
-            css.push_str(include_str!(
-                "../../../src/features/connections/native-content.css"
-            ));
-        }
-        bytes = page
+        page = page
+            .replace("<title>magpie</title>", "<title>Atelier</title>")
             .replacen(
-                "</head>",
-                &format!("<style id=\"atelier-skin\">{css}</style></head>"),
+                "<script src=\"start.js",
+                &format!(
+                    "<script>{}</script><script src=\"start.js",
+                    include_str!("../../../src/features/console/console-branding.js")
+                ),
                 1,
             )
-            .into_bytes();
+            .replacen(
+                "</head>",
+                &format!(
+                    "<style id=\"atelier-palette\">{}</style></head>",
+                    include_str!("../../../src/features/console/console-palette.css")
+                ),
+                1,
+            );
         if chatgpt_usage {
-            bytes = String::from_utf8(bytes)
-                .map_err(|_| "原版页面不是 UTF-8。")?
-                .replacen(
-                    "<head>",
-                    &format!(
-                        "<head><script>{}</script>",
-                        include_str!("../../../src/features/workbench/native-usage.js")
-                    ),
-                    1,
-                )
-                .into_bytes();
+            page = page.replacen(
+                "<head>",
+                &format!(
+                    "<head><script>{}</script>",
+                    include_str!("../../../src/features/console/console-chatgpt-scope.js")
+                ),
+                1,
+            );
         }
+        bytes = page.into_bytes();
         response = response.header("Cache-Control", "no-store");
-    }
-    if blueprint && html {
-        bytes = include_str!("../../../previews/routing-conveyor.html")
-            .replacen("<script>", "<script>window.ATELIER_LIVE=true;</script><script>", 1)
-            .replacen("</html>", &format!("<script>{}</script></html>", include_str!("../../../src/features/connections/native-routing-live.js")), 1)
-            .into_bytes();
     }
     if opaque_plugin_asset {
         response = response.header("Access-Control-Allow-Origin", "null");
@@ -344,31 +283,19 @@ mod tests {
             &client,
             &address,
             Request::builder()
-                .uri("magpie://localhost/?view=groups&atelierStyle=endfield")
+                .uri("magpie://localhost/?view=groups")
                 .body(vec![])
                 .unwrap(),
         )
         .await
         .unwrap();
         let html = String::from_utf8(response.body().clone()).unwrap();
-        assert!(html.contains("<style id=\"atelier-skin\">"));
+        assert!(html.contains("<style id=\"atelier-palette\">"));
         assert!(html.contains("<title>Atelier</title>"));
         assert!(html.find("const brand =").unwrap() < html.find("<script src=\"start.js").unwrap());
         assert!(html.contains("<body><main>original-layout</main></body>"));
+        assert!(!html.contains("/api/atelier-chatgpt/"));
         assert_eq!(response.headers()["cache-control"], "no-store");
-        assert!(!html.contains("--accent: #fffa00"));
-        let night = forward(&client, &address, Request::builder().uri("magpie://localhost/?view=groups&atelierStyle=night&atelierContent=1").body(vec![]).unwrap()).await.unwrap();
-        let night = String::from_utf8(night.body().clone()).unwrap();
-        assert!(night.contains("<style id=\"atelier-skin\">"));
-        assert!(night.find("--accent: #59651f").unwrap() < night.find("--accent: #fffa00").unwrap());
-        assert!(night.contains("<body><main>original-layout</main></body>"));
-        let live = forward(&client, &address, Request::builder().uri("magpie://localhost/?view=routing&atelierStyle=endfield").body(vec![]).unwrap()).await.unwrap();
-        let live = String::from_utf8(live.body().clone()).unwrap();
-        assert!(live.contains("window.ATELIER_LIVE=true"));
-        assert!(live.contains("/api/gateway/trace?after="));
-        assert!(!live.contains("?k=fixture"));
-        let original = forward(&client, &address, Request::builder().uri("magpie://localhost/?view=routing&atelierStyle=endfield&atelierBlueprint=off").body(vec![]).unwrap()).await.unwrap();
-        assert!(!String::from_utf8(original.body().clone()).unwrap().contains("window.ATELIER_LIVE=true"));
 
         let response = forward(
             &client,

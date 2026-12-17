@@ -1,5 +1,16 @@
 # magpie 原版模型区与路由引擎
 
+## 界面改由 Atelier 自建（2026-12-17）
+
+模型区五页与主工作台不再嵌入引擎原版页面，改为 Atelier 自己的 Vue 页面，沿用夜航舱室的机架 + 检修台排版。本节之后的内容是改造前的记录，其中 `native-*.css/js`、`NativeModels.vue`、`OriginalAgents.vue`、离线蓝图 `previews/routing-conveyor.html` 与 `gateway_original_ui` 命令均已删除。
+
+- **数据通道**：`src-tauri/src/gateway/management.rs` 提供 `engine_ready` 与 `engine_request(method, path, body)`。只放行 `/api/` 下的 GET 与 POST，拒绝 `..`、`%2e`、反斜杠和片段，转发前在 Rust 侧附加 `magpie_web_<port>` Cookie 与回环 Origin；页面拿不到管理密钥。地址校验与原生协议共用 `credentials()`。
+- **启动**：前端 `ensureEngine()` 先查 `engine_ready`，读不到才调 `gateway_start({ management: true })`（原参数名 `original_ui`）。并发进入只启动一次，失败停在错误态由用户重试，不写 `~/.codex/config.toml`。
+- **保存语义**：引擎的 `provider/save` 与 `groups/save` 按整条记录覆盖。`providerSaveBody` 带回所有「缺省即清空」的字段；`groupSaveBody` 回传整组并只去掉引擎派生字段，规则、分类器、权重等页面未编辑的字段原样保留。
+- **页面**：供应商（接入目录 / 自定义接口探测 / 订阅登录 / 从其他应用导入，密钥、模型、调度）、路由组（成员、调度、模板、默认值）、网关（端点、调用方密钥、局域网开关、最近调用）、模型与连接（接入前确认、断开前列出 `agents/preview` 的恢复内容、模型与推理强度选择、优雅重启）、路由（自绘蓝图、实时 `gateway/trace` 长轮询、历史）、主工作台（经 `atelier-chatgpt/` 适配接口）。
+- **引擎控制台**：`/gateway/console?view=…` 嵌入原版管理页，承接本次未重建的长尾功能（资源库、脱敏、插件、会话、设置、规则编辑器、供应商高级字段、用量页的热力图与调优应用等）。保留原生协议的 Origin / Sec-Fetch 拒绝、插件 CSP 与 `nosniff`，只注入品牌文案、深色配色与 ChatGPT 用量范围限定。
+- **验证**：类型检查、前端 21 个文件 133 项、Rust 617 项（4 项忽略）通过；隔离沙箱引擎（合成上游与合成 `~/.codex`）上实测供应商与路由组保存的字段透传、Agent 接入→选模型→断开后配置恢复、路由实时与历史。桌面开发版未逐页点验。
+
 ## 当前范围
 
 固定上游提交 `e6f151507f3c70f483d4bd476fa69faef155fe8c`。`vendor/magpie/PROVENANCE.json` 记录来源、归档校验与 92 个内部包；7870 个上游原文件保持原样。改动的原文件列于清单：用量格式化/CSV 保存函数提取，以及 CSV、归档、备份、会话导出文件名前缀和对应测试断言。原 HTML/JS 资产保留，宿主在原生渲染时追加 Atelier 品牌展示脚本。
@@ -15,7 +26,7 @@
 - 管理 API 在附加认证前拒绝沙箱的 `Origin: null`、外部来源、跨站请求及子框架导航；只有原生页面自身的 Origin 会转换到回环服务地址，其他来源与 Fetch Metadata 保持原样交给原版校验。插件资源不附加管理 Cookie；仅其不透明来源的资源响应允许 `Access-Control-Allow-Origin: null`，管理响应不开放跨来源读取。
 - 插件响应保留全部 CSP（包括原版服务附加的第二条 sandbox 策略）、`nosniff` 和 `Referrer-Policy`。CSP 内回环服务的资源地址转换为对应原生页面地址，插件目录范围与其他限制保持原样。
 - 原版模式启用原生账号发现，直接使用原供应商与路由组存储；启动不以 Atelier 的旧账号档案重建这些资料，也不走旧 Rust 订阅桥或 Image 请求准备接口。
-- 旧连接页、Rust 网关及对应兼容命令仍保留在源码中，不是这五个侧栏入口的业务实现。早期路由设计和截图见 `routing-design.md`，仅作为历史资料。
+- 旧连接页、Rust 网关及对应兼容命令仍保留在源码中，不是这五个侧栏入口的业务实现。当前路由页说明与截图见 `routing-design.md`。
 
 ## 协议与策略
 

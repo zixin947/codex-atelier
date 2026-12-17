@@ -268,7 +268,7 @@ Atelier 建立在许多开源项目之上。下面按用途列出；每项的许
 
 **直接使用的上游**
 
-- [yetone/magpie](https://github.com/yetone/magpie)（MIT）：模型与连接、供应商、路由、路由组与网关背后的协议转换和路由引擎，以及这几页的原版界面。Atelier 将其编译为 `atelier-router` 随应用打包，只增加宿主入口、本机认证与皮肤覆盖。
+- [yetone/magpie](https://github.com/yetone/magpie)（MIT）：模型与连接、供应商、路由、路由组与网关背后的协议转换和路由引擎。Atelier 将其编译为 `atelier-router` 随应用打包，这几页与主工作台由 Atelier 自己的界面经本机管理接口读写引擎；引擎自带的管理页只保留为「引擎控制台」，承接 Atelier 页面未覆盖的高级设置。
 - [DDDuoDuo/EndfieldHUD](https://github.com/DDDuoDuo/EndfieldHUD)（MIT）：环形 HUD 的原生 Swift 渲染器，以及前端改写使用的设计令牌与动效。
 - [Yang-huai406/GPT-Dragon-Girl](https://github.com/Yang-huai406/GPT-Dragon-Girl)（MIT）：桌宠 GPT小龙娘，源自 [MeteorNOX](https://github.com/MeteorNOX) 的 [DeepSeek-Balance-Whale-Widget](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget)。
 - [jlcodes99/cockpit-tools](https://github.com/jlcodes99/cockpit-tools)（CC BY-NC-SA 4.0）：线程可见性与历史索引修复核心。按署名、非商业及相同方式共享的要求使用，见 [原样移植说明](src-tauri/crates/cockpit-session-compat/NOTICE.md)。
