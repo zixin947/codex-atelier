@@ -266,7 +266,7 @@ fn inspect_mode(ctx: &Context, limits: HistoryLimits, full: bool) -> Vec<Diagnos
     let mut history = history_item(&h);
     let rollout_paths = rows.iter().filter_map(|row| row.rollout_path.as_ref())
         .map(|p| { let p = PathBuf::from(p); if p.is_absolute() { p } else { ctx.home.join(p) } }).collect::<Vec<_>>();
-    super::history_recovery_workflow::annotate(&mut history, &ctx.home, &rollout_paths);
+    super::history_recovery_workflow::annotate(&mut history, &h, &ctx.home, &rollout_paths);
     let model = match inspect::config(ctx).and_then(|c| residual_cleanup::route_enabled(ctx, &c)) {
         Ok(enabled) => native_off_observation(
             &rows,

@@ -30,7 +30,24 @@ fn compressed_rollout_uses_matching_plain_backup_and_preserves_sources() {
 #[test]
 fn non_error_is_never_marked_fixable() {
     let mut item = DiagnosticItem { id: ID.into(), group: "runtime".into(), label: "incomplete".into(), status: "warning".into(), detail: String::new(), fixable: false };
-    annotate(&mut item, Path::new("/nonexistent-synthetic-home"), &[]);
+    annotate(&mut item, &HistoryInspection { missing_base_refs: 1, ..Default::default() }, Path::new("/nonexistent-synthetic-home"), &[]);
     assert!(!item.fixable);
     assert!(item.detail.is_empty());
+}
+
+#[test]
+fn unfixable_advice_names_the_actual_cause() {
+    let advice = |h: HistoryInspection| {
+        let mut item = DiagnosticItem { id: ID.into(), group: "runtime".into(), label: "broken".into(), status: "error".into(), detail: "示例".into(), fixable: true };
+        annotate(&mut item, &h, Path::new("/nonexistent-synthetic-home"), &[]);
+        assert!(!item.fixable);
+        item.detail
+    };
+    let missing = advice(HistoryInspection { missing_base_refs: 1, ..Default::default() });
+    assert!(missing.starts_with("示例。缺的是对话较早的一段"));
+    assert!(missing.contains("归档后不再检测") && !missing.contains("备份"));
+    let damaged = advice(HistoryInspection { structural_errors: 1, ..Default::default() });
+    assert_eq!(damaged, "示例。损坏或无法读取的记录没有找到可佐证的备份，不猜测恢复。");
+    let both = advice(HistoryInspection { errors: vec!["t: e".into()], missing_base_refs: 1, ..Default::default() });
+    assert!(both.contains("没有找到可佐证的备份") && both.contains("缺的是对话较早的一段"));
 }

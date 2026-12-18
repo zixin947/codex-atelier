@@ -1,5 +1,6 @@
 //! Backup-backed recovery planning only; repair::Ticket owns all writes.
 use super::*;
+use atelier_maintenance_core::threads::history::HistoryInspection;
 use std::{collections::BTreeSet, io::Read};
 pub(super) const ID: &str = "thread_history_integrity";
 #[derive(Clone)]
@@ -94,15 +95,24 @@ pub(super) fn prepare(ctx: &Context) -> Result<Vec<Candidate>> {
     candidates(&ctx.home, &paths)
 }
 /// Called by the diagnostic observer only after it has determined the real status.
-pub(super) fn annotate(item: &mut DiagnosticItem, home: &Path, paths: &[PathBuf]) {
+/// Damaged records and a missing inherited rollout need different advice: backups can only prove the former.
+pub(super) fn annotate(item: &mut DiagnosticItem, h: &HistoryInspection, home: &Path, paths: &[PathBuf]) {
     if item.id != ID || item.status != "error" { return; }
     match candidates(home, paths) {
         Ok(plans) if !plans.is_empty() => {
             item.fixable = true;
-            item.detail.push_str(&format!(" 可从同路径备份确证恢复 {} 个文件；仅恢复有佐证的损坏记录，其他错误不猜修。", plans.len()));
+            item.detail.push_str(&format!("。可从同路径备份确证恢复 {} 个文件；仅恢复有佐证的损坏记录，其他错误不猜修。", plans.len()));
         }
-        Ok(_) => { item.fixable = false; item.detail.push_str(" 无可确证备份，不猜测恢复历史。"); }
-        Err(e) => { item.fixable = false; item.detail.push_str(&format!(" 备份恢复检查未完成：{e}")); }
+        Ok(_) => {
+            item.fixable = false;
+            item.detail.push_str(if h.structural_errors > 0 || !h.errors.is_empty() {
+                "。损坏或无法读取的记录没有找到可佐证的备份，不猜测恢复。"
+            } else { "。" });
+        }
+        Err(e) => { item.fixable = false; item.detail.push_str(&format!("。备份恢复检查未完成：{e}。")); }
+    }
+    if h.missing_base_refs > 0 {
+        item.detail.push_str("缺的是对话较早的一段：它存放在另一个历史文件里，该文件已不在本机会话目录中，Atelier 无法补回，也不猜测内容。后续记录仍保留在原文件中；不再需要的对话可在 Codex 中归档，归档后不再检测。");
     }
 }
 pub(super) fn validate_evidence(evidence: &[(PathBuf, Vec<u8>)]) -> Result<()> {
