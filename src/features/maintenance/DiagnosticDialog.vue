@@ -2,7 +2,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import Modal from '../../shared/components/Modal.vue'
 import Icon from '../../shared/components/Icon.vue'
+import CircuitBoard from './CircuitBoard.vue'
 import MechCounter from './MechCounter.vue'
+import { lockedPieces } from './circuit'
 import diagnosticMeme from '../../assets/maintenance/diagnostic-ciallo.png'
 import { maintenanceService } from '../../services/maintenance'
 import type {
@@ -130,6 +132,15 @@ function cellOn(index: number, cell: number) {
   return cell <= cellsOf(value.steps[index], percent.value)
 }
 
+/* 电路板上锁定的元件数只由已确认的步骤决定。 */
+const locked = computed(() => {
+  const value = progress.value
+  if (!value) return 0
+  const total = value.steps.length
+  const done = value.steps.filter((_, index) => stepState(index) === 'done').length
+  return lockedPieces(done, total)
+})
+
 const progressTag = computed(() => {
   const outcome = progress.value?.outcome
   return outcome === 'done' ? 'COMPLETE' : outcome === 'failed' ? 'HALT' : 'REPAIR'
@@ -239,7 +250,7 @@ function finishProgress(result: DiagnosticFixResult | null) {
   setTimeout(() => {
     if (progress.value === value) progress.value = null
     justFixed.value = new Set()
-  }, 2400)
+  }, 3400)
 }
 
 function stopTicker() {
@@ -404,76 +415,72 @@ onBeforeUnmount(() => {
       </p>
 
       <section v-if="progress" class="mnt-rig mnt-progress" :data-outcome="progress.outcome">
-        <div class="mnt-rig-tag" aria-hidden="true">
-          <span>{{ progressTag }}</span>
-        </div>
-        <div class="mnt-rig-body">
-          <div class="mnt-rig-head">
-            <div role="status">
-              <p class="mnt-rig-title">{{ progressHeadline }}</p>
-              <p :key="progressHint" class="mnt-rig-hint">{{ progressHint }}</p>
-            </div>
-            <div
-              class="mnt-figure"
-              role="progressbar"
-              aria-label="修复进度"
-              aria-valuemin="0"
-              aria-valuemax="100"
-              :aria-valuenow="Math.floor(percent)"
-            >
-              <MechCounter class="mnt-figure-value" :value="percent" :digits="3" />
-              <span class="mnt-figure-side"
-                ><b>%</b><span class="mnt-progress-time">{{ elapsed }}</span></span
-              >
-            </div>
+        <CircuitBoard
+          :key="progress.startedAt"
+          mode="repair"
+          :locked="locked"
+          :outcome="progress.outcome"
+        />
+        <div class="mnt-rig-side">
+          <span class="mnt-rig-tag" aria-hidden="true">{{ progressTag }}</span>
+          <div role="status">
+            <p class="mnt-rig-title">{{ progressHeadline }}</p>
+            <p :key="progressHint" class="mnt-rig-hint">{{ progressHint }}</p>
           </div>
-          <ol class="mnt-progress-steps" :style="{ '--steps': progress.steps.length }">
-            <li
-              v-for="(step, index) in progress.steps"
-              :key="step.id"
-              class="mnt-step"
-              :data-state="stepState(index)"
-              :style="{ '--n': index }"
+          <div
+            class="mnt-figure"
+            role="progressbar"
+            aria-label="修复进度"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            :aria-valuenow="Math.floor(percent)"
+          >
+            <MechCounter class="mnt-figure-value" :value="percent" :digits="3" />
+            <span class="mnt-figure-side"
+              ><b>%</b><span class="mnt-progress-time">{{ elapsed }}</span></span
             >
-              <span class="mnt-step-top"
-                ><b>{{ String(index + 1).padStart(2, '0') }}</b
-                ><span>{{ stepStatus(index) }}</span></span
-              >
-              <span class="mnt-step-cells" aria-hidden="true">
-                <i
-                  v-for="cell in CELLS"
-                  :key="cell"
-                  :data-on="cellOn(index, cell) || undefined"
-                  :style="{ '--c': cell - 1 }"
-                />
-              </span>
-              <span class="mnt-step-label">{{ step.label }}</span>
-            </li>
-          </ol>
+          </div>
         </div>
+        <ol class="mnt-progress-steps" :style="{ '--steps': progress.steps.length }">
+          <li
+            v-for="(step, index) in progress.steps"
+            :key="step.id"
+            class="mnt-step"
+            :data-state="stepState(index)"
+          >
+            <span class="mnt-step-cells" aria-hidden="true">
+              <i
+                v-for="cell in CELLS"
+                :key="cell"
+                :data-on="cellOn(index, cell) || undefined"
+                :style="{ '--c': cell - 1 }"
+              />
+            </span>
+            <span class="mnt-step-label">{{ step.label }}</span>
+            <span class="mnt-step-status">{{ stepStatus(index) }}</span>
+          </li>
+        </ol>
       </section>
 
       <section v-if="busy === 'scan'" class="mnt-rig mnt-scan">
-        <div class="mnt-rig-tag" aria-hidden="true"><span>INSPECT</span></div>
-        <div class="mnt-rig-body">
-          <div class="mnt-rig-head">
-            <div role="status">
-              <p class="mnt-rig-title">正在检测…</p>
-              <p class="mnt-rig-hint">逐项读取配置、认证、进程、线程库与磁盘权限</p>
-            </div>
-            <div class="mnt-figure" aria-hidden="true">
-              <span class="mnt-figure-value">{{ scanElapsed }}</span>
-              <span class="mnt-figure-side"><b>秒</b></span>
-            </div>
+        <CircuitBoard mode="scan" />
+        <div class="mnt-rig-side">
+          <span class="mnt-rig-tag" aria-hidden="true">INSPECT</span>
+          <div role="status">
+            <p class="mnt-rig-title">正在检测…</p>
+            <p class="mnt-rig-hint">逐项读取配置、认证、进程、线程库与磁盘权限</p>
           </div>
-          <ul class="mnt-scan-lanes">
-            <li v-for="(group, index) in groups" :key="group.id" :style="{ '--n': index }">
-              <b aria-hidden="true">{{ String(index + 1).padStart(2, '0') }}</b>
-              <span class="mnt-scan-lane-name">{{ group.name }}</span>
-              <span class="mnt-scan-lane" aria-hidden="true" />
-            </li>
-          </ul>
+          <div class="mnt-figure" aria-hidden="true">
+            <span class="mnt-figure-value">{{ scanElapsed }}</span>
+            <span class="mnt-figure-side"><b>秒</b></span>
+          </div>
         </div>
+        <ul class="mnt-scan-lanes">
+          <li v-for="(group, index) in groups" :key="group.id" :style="{ '--n': index }">
+            <span class="mnt-scan-lane" aria-hidden="true" />
+            <span class="mnt-scan-lane-name">{{ group.name }}</span>
+          </li>
+        </ul>
       </section>
 
       <div v-else-if="allClear" class="mnt-clear" role="status">

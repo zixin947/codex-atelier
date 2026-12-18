@@ -51,11 +51,12 @@ export function createMaintenanceMock(options: MaintenanceMockOptions = {}): Mai
   let diagnosticEndpoint: string | null = null
   const stageDelay = options.repairStageDelayMs ?? 0
   const stageListeners = new Set<(stage: RepairStage) => void>()
-  const pause = () =>
-    stageDelay > 0 ? new Promise<void>((done) => setTimeout(done, stageDelay)) : undefined
+  const pause = (times = 1) =>
+    stageDelay > 0 ? new Promise<void>((done) => setTimeout(done, stageDelay * times)) : undefined
   async function stage(value: RepairStage) {
     stageListeners.forEach((listener) => listener(value))
-    await pause()
+    // 演示时在关闭客户端这一步多停一会，让电路板的试错过程看得清。
+    await pause(value === 'quiet' ? 5 : 1)
   }
   const report = (): DiagnosticReport => ({
     mode: 'demo',
