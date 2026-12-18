@@ -164,17 +164,28 @@ afterEach(() => {
 })
 
 describe('maintenance page', () => {
-  it('leads with diagnostics and folds the low-frequency actions', async () => {
+  it('leads with diagnostics and lists every other action without folding', async () => {
     await open()
     expect(api.snapshot).toHaveBeenCalledOnce()
     expect(api.preview).not.toHaveBeenCalled()
     expect(api.apply).not.toHaveBeenCalled()
     expect(api.runDiagnostics).not.toHaveBeenCalled()
-    // 常驻 2 行（诊断 + 生图声明），诊断包 2 行，高级维护 4 行。
-    expect(wrapper!.findAll('.mnt-row')).toHaveLength(8)
-    expect(wrapper!.findAll('.mnt-feature .mnt-row')).toHaveLength(2)
-    expect(wrapper!.findAll('[data-section="package"] .mnt-row')).toHaveLength(2)
-    expect(wrapper!.findAll('[data-section="advanced"] .mnt-row')).toHaveLength(4)
+    // 系统诊断是唯一的面板，其余 7 项按用途平铺，不藏在折叠里。
+    expect(wrapper!.findAll('.n-panel').map((p) => p.attributes('data-row'))).toEqual(['diagnose'])
+    expect(wrapper!.find('details').exists()).toBe(false)
+    expect(
+      wrapper!
+        .findAll('.mnt-section')
+        .map((s) => [
+          s.get('h2').text(),
+          ...s.findAll('.mnt-row').map((r) => r.attributes('data-row')),
+        ]),
+    ).toEqual([
+      ['生图', 'image'],
+      ['诊断包', 'export', 'send'],
+      ['本地数据', 'clean', 'rebuild'],
+      ['Codex 进程', 'forceKill', 'restart'],
+    ])
     for (const t of [
       '运行诊断',
       '导出日志',
@@ -190,10 +201,20 @@ describe('maintenance page', () => {
     expect(wrapper!.text()).not.toContain('未开放')
   })
 
-  it('runs clean as a single click, using the preview ticket internally', async () => {
+  it('clean asks for confirmation, then uses the preview ticket internally', async () => {
     await open()
     await button('开始清理').trigger('click')
     await flushPromises()
+    expect(wrapper!.get('.mnt-confirm').text()).toContain('删除的备份无法恢复')
+    expect(api.preview).not.toHaveBeenCalled()
+    await button('取消').trigger('click')
+    expect(wrapper!.find('.mnt-confirm').exists()).toBe(false)
+    expect(api.preview).not.toHaveBeenCalled()
+    await button('开始清理').trigger('click')
+    await flushPromises()
+    await wrapper!.get('.mnt-confirm .mnt-primary-button').trigger('click')
+    await flushPromises()
+    expect(wrapper!.find('.mnt-confirm').exists()).toBe(false)
     expect(api.preview).toHaveBeenCalledWith('clean')
     expect(api.apply).toHaveBeenCalledWith('review-ticket')
     expect(wrapper!.text()).toContain('清理完成')

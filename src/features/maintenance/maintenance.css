@@ -2,137 +2,105 @@
    文案与判定都在脚本里且对齐原版，这里只管外观；测试依赖的 mnt-* 类名保持不变。
    功能样式表先于 kit.css 载入，覆盖 n-* 控件属性时选择器要比 .night .n-x 更具体。 */
 
-/* 行：图标框 · 标题与说明 · 右侧动作 ------------------------------------ */
+/* 系统诊断：本页唯一的面板与主操作 -------------------------------------- */
 
-.maintenance .mnt-card {
-  display: grid;
-}
-.maintenance .mnt-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+.maintenance .mnt-hero {
+  display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 16px 20px;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 22px 20px;
 }
-.maintenance .mnt-row + .mnt-row {
-  border-top: 1px solid var(--hairline);
-}
-.maintenance .mnt-row-icon {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border: 1px solid var(--rule);
-  color: var(--muted);
-}
-.maintenance .mnt-row-copy {
+.maintenance .mnt-hero-copy {
   min-width: 0;
   max-width: 820px;
 }
-.maintenance .mnt-row-copy h2 {
-  margin: 0 0 4px;
-  font-size: 14px;
-  font-weight: 600;
+.maintenance .mnt-hero h2 {
+  margin: 0 0 6px;
+  font-size: 18px;
+  font-weight: 700;
 }
-.maintenance .mnt-row-copy > p {
+.maintenance :is(.mnt-hero-copy, .mnt-row-copy) > p {
   margin: 0;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.65;
 }
-.maintenance .mnt-row-copy > .mnt-row-result {
+.maintenance :is(.mnt-hero-copy, .mnt-row-copy) > .mnt-row-result {
   margin-top: 6px;
   color: var(--positive);
   font-family: var(--font-data);
+  overflow-wrap: anywhere;
 }
-.maintenance .mnt-row-copy > .mnt-row-error {
+.maintenance .mnt-hero-copy > .mnt-row-result[data-issues] {
+  color: var(--caution);
+}
+.maintenance :is(.mnt-hero-copy, .mnt-row-copy) > .mnt-row-error {
   margin-top: 6px;
   color: var(--negative);
   overflow-wrap: anywhere;
 }
 
-/* 系统诊断是主操作：图标框换成信号黄，标题放大。 */
-.maintenance .mnt-hero {
-  padding: 22px 20px;
-}
-.maintenance .mnt-hero .mnt-row-icon {
-  width: 46px;
-  height: 46px;
-  border-color: var(--signal);
-  background: var(--signal-wash);
-  color: var(--signal);
-}
-.maintenance .mnt-hero h2 {
-  font-size: 17px;
-}
+/* 其余功能：一张平铺清单。左栏组名，右侧每行 名称 · 说明 · 动作，只用横线分隔。 */
 
-/* 折叠区：两栏并排，窄屏堆叠 -------------------------------------------- */
-
-.maintenance .mnt-folds {
+.maintenance .mnt-section {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr));
-  align-items: start;
-  gap: 16px;
+  grid-template-columns: 128px minmax(0, 1fr);
+  border-top: 1px solid var(--rule);
 }
-.maintenance .mnt-fold > summary {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 54px;
-  padding: 0 18px 0 20px;
-  font-size: 14px;
-  font-weight: 600;
-  list-style: none;
-  cursor: pointer;
-}
-.maintenance .mnt-fold > summary::-webkit-details-marker {
-  display: none;
-}
-.maintenance .mnt-fold > summary > svg {
-  flex-shrink: 0;
-  color: var(--muted);
-}
-.maintenance .mnt-fold[open] > summary > svg {
-  color: var(--signal);
-}
-.maintenance .mnt-fold > summary::after {
-  content: '展开';
-  margin-left: auto;
-  color: var(--muted);
-  font: 10px var(--font-data);
-  letter-spacing: 0.14em;
-}
-.maintenance .mnt-fold[open] > summary::after {
-  content: '收起';
-}
-.maintenance .mnt-fold > summary:hover {
-  background: #e8ebe106;
-}
-.maintenance .mnt-fold > summary:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
-}
-.maintenance .mnt-fold[open] > summary {
-  border-bottom: 1px solid var(--hairline);
-}
-.maintenance .mnt-fold-title {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 10px;
-  min-width: 0;
-}
-.maintenance .mnt-fold-title small {
+.maintenance .mnt-section > h2 {
+  margin: 0;
+  padding: 20px 0 0 20px;
   color: var(--muted);
   font-size: 12px;
-  font-weight: 400;
+  font-weight: 500;
+  line-height: 20px;
 }
-.maintenance .mnt-fold .mnt-row {
-  padding: 14px 18px 14px 20px;
+.maintenance .mnt-row {
+  display: grid;
+  grid-template-columns: 148px minmax(0, 1fr) auto;
+  gap: 2px 20px;
+  padding: 20px 20px 20px 0;
 }
-.maintenance .mnt-fold .mnt-row-icon {
-  width: 32px;
-  height: 32px;
+.maintenance .mnt-row + .mnt-row {
+  border-top: 1px solid var(--hairline);
+}
+.maintenance .mnt-row h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+.maintenance .mnt-row-copy {
+  min-width: 0;
+  max-width: 760px;
+}
+.maintenance .mnt-row-copy > p {
+  line-height: 20px;
+}
+/* 名称与说明对齐首行；动作整行居中，用负边距避免按钮把单行撑高。 */
+.maintenance .mnt-row > :last-child {
+  align-self: center;
+  margin-block: -8px;
+}
+.maintenance .mnt-row .mnt-action {
+  min-width: 104px;
+}
+@media (max-width: 1100px) {
+  .maintenance .mnt-section {
+    grid-template-columns: 104px minmax(0, 1fr);
+  }
+  .maintenance .mnt-section > h2 {
+    padding-top: 14px;
+  }
+  .maintenance .mnt-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding-block: 14px;
+  }
+  .maintenance .mnt-row > :last-child {
+    grid-row: 1 / span 2;
+    grid-column: 2;
+  }
 }
 
 /* 系统诊断弹窗 ---------------------------------------------------------- */
